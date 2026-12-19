@@ -1,0 +1,110 @@
+<div align="center">
+
+**简体中文** | [English](./README.en.md)
+
+# 🐝 Hive Mode — 豆包 CLI 蜂巢模式
+
+**面向 ByteDance Doubao CLI 与豆包桌面版的零依赖 `/swarm` 多智能体编排插件**
+
+*一条 `hive mode` 命令，拉起隔离并行的 AI 研发团队 · 85%+ 轮次仅 0.01x 积分 · 原生支持 Windows / macOS / Linux，无需 tmux 或 Orca*
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Dependencies: 0](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](#快速安装)
+[![Platform](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速安装)
+[![Cost](https://img.shields.io/badge/Worker%20Cost-0.01x%20Credits-10b981.svg)](#模型分层与积分实测)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](#快速安装)
+
+</div>
+
+> **演示视频 / 控制台预览**：克隆本仓库后运行 `promo/hive_mode_launch.mp4` 观看 60 秒官方代码渲染宣传片，或执行 `hive serve -p . --daemon --open` 打开全中文实时交互控制台。
+
+---
+
+## 为什么选择 Hive Mode？
+
+- **💰 0.01x 超低积分主力 + 旗舰终审**：85%+ 的并行编码、调研与首轮验证由 `DeepSeek V4.1 Flash 1214 (0.01x)` 完成，疑难返工与跨模块总装终审交由 `Kimi K3.1 Pro (0.95x)` 把关，综合成本降低近一个数量级。
+- **🪶 零第三方依赖，无需 tmux / Orca**：纯 Python 标准库实现，Windows 豆包桌面版、macOS 豆包桌面版、Linux / macOS / Windows 普通 Doubao CLI 开箱即用，支持多窗口同时运行不同项目（端口自动递增 + `/api/health` 身份校验）。
+- **🎛️ 全中文交互式 Web 控制台 + 模型分工侧边栏**：实时查看成员花名册、任务分工条、Markdown 黑板流、SVG 通信拓扑回放，点击顶栏 **`⚙ 模型分工`** 随时切换预设或逐角色自定义模型，可选设为新项目默认。
+
+## 30 秒快速上手
+
+请先安装 Python 3.10+，克隆或下载本仓库，进入含 `SKILL.md` 的目录。执行模型任务需要可登录的 Doubao CLI，且支持 `doubao -p -` 读取标准输入。桌面版负责加载技能。使用独立工作树还需要 Git 和已有提交的仓库。
+
+### macOS / Linux / WSL
+```bash
+./install.sh
+```
+
+### Windows（PowerShell，无需管理员权限）
+自动扫描 **Windows 豆包桌面版** 与 **独立 Doubao CLI** 的 `.user_skills` 目录创建 NTFS 联接，并将 `hive.cmd` 加入用户 PATH：
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+首次登录桌面版或 CLI 并创建工作区后运行安装脚本。重启终端和豆包，执行 `hive doctor -p .` 检查环境。脚本保留同名的普通目录和文件。移动源码后请从新位置重新安装。
+
+- **命令路径**。macOS / Linux 请把 `~/.local/bin` 加入 PATH，也可以安装时设置 `HIVE_BIN_DIR`。Windows 支持 `-BinDir`。找不到豆包时，将 `DOUBAO_BIN` 或 `DOUBAO_EXE` 设为 CLI 可执行文件的完整路径，确保启动豆包的进程也能读到该变量。
+- **工作区路径**。脚本会检查当前用户的桌面版配置和独立 CLI 工作区。非标准目录可以在安装前将 `HIVE_SKILL_DIR` 指向实际的 `.user_skills` 目录。Linux 支持 `XDG_DATA_HOME`。
+- **模型分工**。看板保存到 `.hive/config.json` 并同步已有的 `.hive/plan.json`，下次运行生效。勾选全局默认后才会写入 `~/.hive-mode/config.json`。命令行显式预设和计划中的配置优先于默认值。模型列表读取失败时展示内置目录，可用性与价格以实际账号为准。
+
+### 运行你的第一个蜂巢任务
+在任意项目目录打开 Doubao CLI（或豆包桌面版），直接输入：
+```text
+hive mode 重构项目鉴权模块，补全边界单元测试，并输出中文评审报告
+```
+
+## 与同类多智能体方案对比
+
+| 能力维度 | **Hive Mode** | tmux Agent Teams | 重型 Node/Docker 框架 | 单 Agent 循环 |
+| :--- | :---: | :---: | :---: | :---: |
+| **第三方依赖** | **0（纯标准库）** | 需 tmux / iTerm2 | 需 Node/Docker/数据库 | 0 |
+| **Windows 原生支持** | **✅ 桌面版 + CLI** | ❌ 依赖 POSIX tmux | ⚠️ 配置繁琐 | ✅ |
+| **默认省积分分层路由** | **✅ 0.01x + 0.95x 终审** | ❌ 全员同价 | ⚠️ 需手工配网关 | ❌ |
+| **内置实时 Web 看板与模型抽屉** | **✅ 单文件即开** | ❌ 纯终端分屏 | ⚠️ 需另起服务 | ❌ |
+| **Git Worktree 隔离 + `@mention` 唤醒** | **✅ 内置** | ⚠️ 部分支持 | ✅ | ❌ |
+
+## 模型分层与积分实测
+
+| 预设档位 | 并行 Workers | 单任务快速验收 (`@verifier`) | 疑难返工 / 跨模块终审 | 适用场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`balanced`（默认）** | DeepSeek V4.1 Flash 1214 (`0.01x`, `high`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | **Kimi K3.1 Pro** (`0.95x`, `high`) | 日常主力：TB4.1 第一梯队 + 最低幻觉率（5.4%） |
+| **`eco`** | DeepSeek V4.1 Flash 1214 (`0.01x`, `high`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `max`) | 极致省分，全程 `0.01x` |
+| **`max`** | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | **Qwen 4 Max** (`0.47x`, `high`) | **Kimi K3.1 Pro** (`0.95x`, `max`) | 双家族高可靠审查（Qwen4 Max 可靠性 134 最高） |
+| **`custom`** | 网页端侧边栏自由指定 | 网页端侧边栏自由指定 | 网页端侧边栏自由指定 | 勾选「设为全局默认」写入 `~/.hive-mode/config.json` |
+
+## 架构一览
+
+```mermaid
+flowchart LR
+  U["用户: hive mode <目标>"] --> C["@coordinator 拆单 & 边界隔离"]
+  C --> W1["Worker 1 (0.01x · Worktree)"]
+  C --> W2["Worker 2 (0.01x · Worktree)"]
+  C --> W3["Worker 3 (0.01x · Worktree)"]
+  W1 <--> B[".hive/board.jsonl 共享黑板 & @mention 唤醒"]
+  W2 <--> B
+  W3 <--> B
+  B --> V["@verifier 快速验收 / 返工"]
+  V --> F["Kimi K3.1 Pro 跨模块终审"]
+  B <--> UI["交互式 Web 控制台 + 模型分工抽屉"]
+```
+
+## 常用命令与安全声明
+
+- `hive serve -p . --daemon --open`：跨平台后台启动看板并打开浏览器（SSH 远程可用 `ssh -L 8765:127.0.0.1:8765 user@host`）
+- `hive board -p . --watch`：纯命令行实时刷新进度
+- `hive resume -p .` / `hive stop -p .`：断点续跑 / 停止当前项目看板
+- `hive merge -p . && hive clean -p .`：合并通过终审的分支并清理 Worktree
+- **隐私与安全**：无任何遥测、无云端中转；看板默认仅绑定 `127.0.0.1`，项目状态和日志保存在 `.hive/`，请勿提交。模型任务通过本机 Doubao CLI 调用模型服务。
+
+## 开源协议
+
+[MIT License](./LICENSE)
+
+## Star History
+
+<a href="https://www.star-history.com/#lizi600jin/hive-mode&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lizi600jin/hive-mode&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lizi600jin/hive-mode&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lizi600jin/hive-mode&type=Date" />
+ </picture>
+</a>

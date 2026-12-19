@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""v2 Shared append-only board, model tier presets, dynamic spawn queue, and boundary checks."""
+from __future__ import annotations
+import errno, fnmatch, json, os, subprocess, tempfile, threading, shutil, time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+SKILL_DIR = Path(__file__).resolve().parent
+
+# Verified Dec 2026 Doubao Work model presets (cost-optimized & benchmark-ranked)
+MODEL_PRESETS: dict[str, dict[str, Any]] = {
+    "balanced": {
+        "worker_model": "person-deepseek-v4-1-flash-261017",   # 0.01x, 1214版 TB4.1 57-61%
+        "worker_effort": "high",
+        "verifier_model": "person-deepseek-v4-1-flash-261017", # 0.01x 快速单任务验收
+        "verifier_effort": "xhigh",
+        "final_verifier_model": "person-kimi-k3-1-pro-261111", # 0.95x TB4.1 #14 / AI IQ 131 / 最低幻觉率
+        "final_verifier_effort": "high",
+    },
+    "eco": {
+        "worker_model": "person-deepseek-v4-1-flash-261017",
+        "worker_effort": "high",
+        "verifier_model": "person-deepseek-v4-1-flash-261017",
+        "verifier_effort": "xhigh",
+        "final_verifier_model": "person-deepseek-v4-1-flash-261017",
+        "final_verifier_effort": "max",
+    },
+    "max": {
+        "worker_model": "person-deepseek-v4-1-flash-261017",   # 0.01x
+        "worker_effort": "xhigh",
+        "verifier_model": "person-qwen4-max",                  # 0.47x AI IQ Reliability 134 最高
+        "verifier_effort": "high",
+        "final_verifier_model": "person-kimi-k3-1-pro-261111", # 0.95x 跨模块长上下文终审
+        "final_verifier_effort": "max",
+    },
+}
+
+DEFAULT_PRESET = os.environ.get("HIVE_PRESET", "balanced")
+
+def _env_int(key: str, default: int, minimum: int, maximum: int = 2**31-1) -> int:
+    try:
+        value = int(os.environ.get(key, default))
+        return value if minimum <= value <= maximum else default
+    except ValueError:
+        return default
+
+DEFAULT_MAX_WORKERS = _env_int("HIVE_MAX_WORKERS", 3, 1, 5)
+DEFAULT_MAX_REWORKS = _env_int("HIVE_MAX_REWORKS", 2, 0)
+DEFAULT_TIMEOUT_SEC = _env_int("HIVE_TIMEOUT_SEC", 600, 1)
+_LOCK = threading.Lock()
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+USER_CONFIG_PATH = Path.home() / ".hive-mode" / "config.json"
+
+MODEL_CATALOG: list[dict[str, Any]] = [
+    {"id": "person-deepseek-v4-1-flash-261017", "name": "DeepSeek V4.1 Flash 1214", "mult": "0.01x", "tag": "推荐主力", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "person-kimi-k3-1-pro-261111", "name": "Kimi K3.1 Pro", "mult": "0.95x", "tag": "推荐终审", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "person-qwen4-max", "name": "Qwen 4 Max", "mult": "0.47x", "tag": "最高可靠", "efforts": ["low", "high", "xhigh"]},
+    {"id": "person-glm-5-4", "name": "GLM 5.4", "mult": "0.80x", "tag": "备选", "efforts": ["low", "high", "max"]},
+    {"id": "person-glm-5-3-flash-261111", "name": "GLM 5.3 Flash", "mult": "0.08x", "tag": "低成本", "efforts": ["low", "high", "max"]},
+    {"id": "person-qwen3-8-flash", "name": "Qwen 3.8 Flash", "mult": "0.05x", "tag": "低成本", "efforts": ["low", "high", "xhigh"]},
+    {"id": "person-minimax-m4", "name": "MiniMax M4", "mult": "待定", "tag": "备选", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "person-kimi-k3-1-pro-highspeed-261111", "name": "Kimi K3.1 Pro 高速", "mult": "1.44x", "tag": "高速", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    {"id": "seed-2-2-preview", "name": "豆包 2.2 Turbo", "mult": "标准", "tag": "备选", "efforts": ["low", "medium", "high"]},
+    {"id": "seed-lite-7b", "name": "豆包 2.1 Lite", "mult": "0.01x", "tag": "轻量", "efforts": ["low", "medium", "high"]},
+]
+
+def write_json(path: Path, obj: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        for attempt in range(6):
+            try:
+                tmp.replace(path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 5:
+                    raise
+                time.sleep(0.03)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+def read_object(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} 必须是 JSON 对象")
+    return data
+
+def load_user_config() -> dict[str, Any]:
+    try:
+        return read_object(USER_CONFIG_PATH)
+    except (OSError, ValueError):
+        return {}
+
+def save_user_config(cfg: dict[str, Any]) -> None:
+    write_json(USER_CONFIG_PATH, cfg)
+
+def effective_config(project_dir: Path, plan: dict[str, Any], preset: str | None = None) -> dict[str, Any]:
+    user = load_user_config()
+    local = read_object(hive_paths(project_dir)["config"])
+    defaults = local or user
+    name = preset or plan.get("preset") or defaults.get("preset") or DEFAULT_PRESET
+    if not isinstance(name, str) or name not in (*MODEL_PRESETS, "custom"):
+        name = "balanced"
+    cfg = dict(MODEL_PRESETS.get(name, MODEL_PRESETS["balanced"]))
+    if not defaults and not preset and not plan.get("preset"):
+        for key in cfg:
+            env_key = "HIVE_EFFORT" if key == "worker_effort" else "HIVE_" + key.upper()
+            cfg[key] = os.environ.get(env_key) or cfg[key]
+    if not preset:
+        if not plan.get("preset") or name == "custom":
+            for k in cfg:
+                if isinstance(defaults.get(k), str) and defaults[k]:
+                    cfg[k] = defaults[k]
+        for k in cfg:
+            if plan.get(k):
+                cfg[k] = plan[k]
+        if plan.get("effort") and not plan.get("worker_effort"):
+            cfg["worker_effort"] = plan["effort"]
+    pool = plan.get("max_workers", defaults.get("max_workers", DEFAULT_MAX_WORKERS))
+    cfg["max_workers"] = pool if type(pool) is int and 1 <= pool <= 5 else DEFAULT_MAX_WORKERS
+    if name in MODEL_PRESETS and any(cfg[k] != v for k, v in MODEL_PRESETS[name].items()):
+        name = "custom"
+    cfg["preset"] = name
+    return cfg
+
+def hive_paths(project_dir: Path) -> dict[str, Path]:
+    base = project_dir / ".hive"
+    return {
+        "base": base, "config": base / "config.json", "board": base / "board.jsonl", "state": base / "state.json",
+        "plan": base / "plan.json", "spawns": base / "spawns.jsonl",
+        "worktrees": base / "worktrees", "logs": base / "logs", "dashboard": base / "dashboard.html", "server": base / "server.json",
+    }
+
+def is_git_repo(repo_dir: Path) -> bool:
+    if not shutil.which("git"): return False
+    r = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "--is-inside-work-tree"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+def ensure_git_exclude(repo_dir: Path) -> None:
+    if not is_git_repo(repo_dir): return
+    r = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "--git-path", "info/exclude"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0: return
+    p = Path(r.stdout.strip())
+    if not p.is_absolute(): p = repo_dir / p
+    p.parent.mkdir(parents=True, exist_ok=True)
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
+    if ".hive/" not in text.splitlines():
+        with p.open("a", encoding="utf-8") as f:
+            if text and not text.endswith("\n"): f.write("\n")
+            f.write(".hive/\n")
+
+@contextmanager
+def _file_lock(f: Any, timeout: float = 15.0) -> Iterator[None]:
+    if os.name == "nt":
+        # Windows permits locking a byte beyond EOF. Keep it outside the JSON data.
+        deadline, delay = time.monotonic() + timeout, 0.02
+        while True:
+            f.seek(0x7fffffff)
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK): raise
+                if time.monotonic() >= deadline: raise TimeoutError("lock timeout") from exc
+                time.sleep(delay); delay = min(0.2, delay * 1.5)
+        try: yield
+        finally:
+            try: f.seek(0x7fffffff); msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError: pass
+    else:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try: yield
+        finally: fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+def append_board(project_dir: Path, sender: str, event_type: str, message: str,
+                 mentions: list[str] | None = None, task_id: str | None = None, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    paths = hive_paths(project_dir)
+    paths["base"].mkdir(parents=True, exist_ok=True)
+    rec = {"ts": now_iso(), "seq": 0, "from": sender, "to": mentions or ["@all"],
+           "type": event_type, "task_id": task_id, "message": message, "meta": meta or {}}
+    with _LOCK:
+        with paths["board"].open("a+", encoding="utf-8") as f:
+            with _file_lock(f):
+                f.seek(0)
+                rec["seq"] = sum(1 for ln in f if ln.strip()) + 1
+                f.seek(0, os.SEEK_END)
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                f.flush()
+    return rec
+
+def read_board(project_dir: Path, limit: int | None = None) -> list[dict[str, Any]]:
+    p = hive_paths(project_dir)["board"]
+    if not p.exists(): return []
+    out = []
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.strip():
+            try: out.append(json.loads(line))
+            except json.JSONDecodeError: pass
+    return out[-limit:] if limit and limit > 0 else out
+
+def enqueue_spawn(project_dir: Path, task_obj: dict[str, Any]) -> None:
+    p = hive_paths(project_dir)["spawns"]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK:
+        with p.open("a+", encoding="utf-8") as f:
+            with _file_lock(f):
+                f.seek(0, os.SEEK_END)
+                f.write(json.dumps(task_obj, ensure_ascii=False) + "\n")
+                f.flush()
+
+def drain_spawns(project_dir: Path) -> list[dict[str, Any]]:
+    p = hive_paths(project_dir)["spawns"]
+    if not p.exists(): return []
+    items = []
+    with _LOCK:
+        with p.open("r+", encoding="utf-8") as f:
+            with _file_lock(f):
+                f.seek(0)
+                for line in f:
+                    if line.strip():
+                        try: items.append(json.loads(line))
+                        except json.JSONDecodeError: pass
+                f.seek(0); f.truncate()
+    return items
+
+def save_state(project_dir: Path, state: dict[str, Any]) -> None:
+    paths = hive_paths(project_dir)
+    paths["base"].mkdir(parents=True, exist_ok=True)
+    state["updated_at"] = now_iso()
+    with _LOCK:
+        write_json(paths["state"], state)
+
+def load_state(project_dir: Path) -> dict[str, Any]:
+    return read_object(hive_paths(project_dir)["state"])
+
+def build_board_context(project_dir: Path, worker_name: str, limit: int = 30) -> str:
+    entries = read_board(project_dir, limit=limit)
+    if not entries: return "(Board is empty.)"
+    lines = []
+    for e in entries:
+        to_list = e.get("to", [])
+        tag = " [TO YOU]" if (worker_name in to_list or "@all" in to_list) else ""
+        lines.append(f"#{e.get('seq')} [{e.get('ts')}] {e.get('from')} -> {','.join(to_list)} ({e.get('type')}){tag}: {e.get('message')}")
+    return "\n".join(lines)
+
+def check_path_violations(changed_files: list[str], owned: list[str], forbidden: list[str]) -> list[str]:
+    def matches(path: str, pattern: str) -> bool:
+        pattern = os.path.normcase(pattern).replace("\\", "/")
+        path = os.path.normcase(path).replace("\\", "/")
+        return fnmatch.fnmatchcase(path, pattern) or path.startswith(pattern.rstrip("/") + "/") or path == pattern.rstrip("/")
+
+    bad = []
+    for f in changed_files:
+        if f.startswith(".hive/"): continue
+        for pat in forbidden:
+            if matches(f, pat):
+                bad.append(f"修改了禁止路径 {f}（规则 {pat}）")
+        if owned and not any(matches(f, p) for p in owned):
+            bad.append(f"修改超出分工范围的文件 {f}（允许 {owned}）")
+    return bad

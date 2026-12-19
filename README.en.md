@@ -1,0 +1,66 @@
+<div align="center">
+
+[简体中文](./README.md) | **English**
+
+# 🐝 Hive Mode — Multi-Agent `/swarm` for Doubao CLI
+
+**Zero-dependency local multi-agent orchestrator for ByteDance Doubao CLI & Doubao Desktop**
+
+*One `hive mode` prompt spawns an isolated parallel AI team · 85%+ turns at 0.01x credits · Native on Windows, macOS & Linux — no tmux or Orca required*
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Dependencies: 0](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](#quickstart)
+[![Platform](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#quickstart)
+[![Cost](https://img.shields.io/badge/Worker%20Cost-0.01x%20Credits-10b981.svg)](#tiered-model-routing)
+
+</div>
+
+## Why Hive Mode?
+
+- **0.01x Parallel Workers + Frontier Audit**: 85%+ of coding, exploration, and first-pass verification runs on `DeepSeek V4.1 Flash 1214 (0.01x)`, while escalated rework and cross-module final sign-off route to `Kimi K3.1 Pro (0.95x)`.
+- **Zero Dependencies, No tmux / Orca**: Pure Python 3.10+ standard library. Works natively on Windows Doubao Desktop, macOS Doubao Desktop, and standalone Doubao CLI across multiple concurrent project windows (auto-incrementing ports + `/api/health` project-root verification).
+- **Interactive Web Dashboard + Model-Routing Drawer**: Live member roster, task strip, Markdown board stream, SVG topology replay, human `@mention` intervention, and a slide-out **Model Routing Sidebar** to swap presets or pin models per role globally (`~/.hive-mode/config.json`).
+
+## Quickstart
+
+Install Python 3.10+ and open the directory containing `SKILL.md` in your checkout. Running model tasks requires a signed-in Doubao CLI supporting `doubao -p -` for stdin, including when the desktop app loads the skill. Worktrees require Git and a repository with an initial commit.
+
+### macOS / Linux / WSL
+```bash
+./install.sh
+```
+
+### Windows (PowerShell, No Admin Required)
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Run the installer after the first workspace has been created. Restart the desktop app and terminal, then run `hive doctor -p .`. On Unix add `~/.local/bin` to PATH or set `HIVE_BIN_DIR` before installing. On Windows use `-BinDir`. Set `HIVE_SKILL_DIR` for a custom `.user_skills` directory and `DOUBAO_BIN` for a custom CLI executable.
+
+The dashboard saves settings for the next run in `.hive/config.json` and updates the existing `.hive/plan.json`. Saving global defaults is optional. The built-in model catalog is a fallback when local model discovery fails.
+
+### Run Your First Swarm
+```text
+hive mode Refactor the authentication module, add edge-case unit tests, and summarize the diff
+```
+
+## Tiered Model Routing
+
+| Preset | Parallel Workers | Fast Verifier (`@verifier`) | Escalated Rework & Final Audit |
+| :--- | :--- | :--- | :--- |
+| **`balanced` (default)** | DeepSeek V4.1 Flash 1214 (`0.01x`, `high`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | **Kimi K3.1 Pro** (`0.95x`, `high`) |
+| **`eco`** | DeepSeek V4.1 Flash 1214 (`0.01x`, `high`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `max`) |
+| **`max`** | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | **Qwen 4 Max** (`0.47x`, `high`) | **Kimi K3.1 Pro** (`0.95x`, `max`) |
+
+## Privacy & License
+No telemetry, no cloud relay. The dashboard binds strictly to `127.0.0.1` and keeps all state locally under `.hive/`. Licensed under [MIT](./LICENSE).
+
+## Star History
+
+<a href="https://www.star-history.com/#lizi600jin/hive-mode&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lizi600jin/hive-mode&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lizi600jin/hive-mode&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lizi600jin/hive-mode&type=Date" />
+ </picture>
+</a>
