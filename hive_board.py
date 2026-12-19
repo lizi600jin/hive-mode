@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v2 Shared append-only board, model tier presets, dynamic spawn queue, and boundary checks."""
 from __future__ import annotations
-import errno, fnmatch, json, os, subprocess, tempfile, threading, shutil, time
+import errno, stat, math, fnmatch, json, os, subprocess, tempfile, threading, shutil, time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,6 +54,17 @@ def _env_int(key: str, default: int, minimum: int, maximum: int = 2**31-1) -> in
 DEFAULT_MAX_WORKERS = _env_int("HIVE_MAX_WORKERS", 3, 1, 5)
 DEFAULT_MAX_REWORKS = _env_int("HIVE_MAX_REWORKS", 2, 0)
 DEFAULT_TIMEOUT_SEC = _env_int("HIVE_TIMEOUT_SEC", 600, 1)
+DEFAULT_BUDGET_CAP = 0.0
+MODEL_COST_WEIGHT: dict[str, float] = {
+    "v4-1-flash": 0.01, "lite-7b": 0.01, "qwen3-8-flash": 0.05,
+    "flash": 0.08, "qwen4-max": 0.47, "glm-5-4": 0.80,
+    "kimi-k3-1-pro-highspeed": 1.44, "kimi-k3-1-pro": 0.95,
+}
+
+def estimate_call_cost(model_id: str, elapsed_sec: float = 0.0) -> float:
+    m = (model_id or "").lower()
+    w = next((v for k, v in MODEL_COST_WEIGHT.items() if k in m), 0.25)
+    return round(w * max(0.35, min(4.0, (elapsed_sec or 15.0) / 30.0)) * 0.12, 4)
 _LOCK = threading.Lock()
 
 def now_iso() -> str:
@@ -109,6 +120,13 @@ def load_user_config() -> dict[str, Any]:
 def save_user_config(cfg: dict[str, Any]) -> None:
     write_json(USER_CONFIG_PATH, cfg)
 
+def validate_budget(value: Any) -> float:
+    if (type(value) not in (int, float) or not 0 <= value <= 10000
+            or not math.isfinite(value) or round(value, 4) != value):
+        raise ValueError("预算上限必须为 0 到 10000 的有限数字，最多四位小数，0 表示不限")
+    return float(value)
+
+
 def effective_config(project_dir: Path, plan: dict[str, Any], preset: str | None = None) -> dict[str, Any]:
     user = load_user_config()
     local = read_object(hive_paths(project_dir)["config"])
@@ -135,15 +153,34 @@ def effective_config(project_dir: Path, plan: dict[str, Any], preset: str | None
     cfg["max_workers"] = pool if type(pool) is int and 1 <= pool <= 5 else DEFAULT_MAX_WORKERS
     if name in MODEL_PRESETS and any(cfg[k] != v for k, v in MODEL_PRESETS[name].items()):
         name = "custom"
+    cfg["budget_cap"] = validate_budget(plan.get("budget_cap", defaults.get("budget_cap", DEFAULT_BUDGET_CAP)))
     cfg["preset"] = name
     return cfg
 
+def checked_file(path: Path) -> Path:
+    """Do not overwrite linked files, devices or pipes in a shared project."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return path
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink > 1
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError(f"{path.name} 必须是未链接的普通文件")
+    return path
+
+
 def hive_paths(project_dir: Path) -> dict[str, Path]:
     base = project_dir / ".hive"
+    if base.is_symlink() or base.resolve() != project_dir.resolve() / ".hive":
+        raise ValueError("项目 .hive 必须是本地普通目录，不能使用符号链接或联接")
+    for folder in (base / "logs", base / "worktrees"):
+        if folder.is_symlink() or (os.name == "nt" and folder.resolve() != base.resolve() / folder.name):
+            raise ValueError(f"{folder.name} 不能使用符号链接或联接")
     return {
         "base": base, "config": base / "config.json", "board": base / "board.jsonl", "state": base / "state.json",
         "plan": base / "plan.json", "spawns": base / "spawns.jsonl",
         "worktrees": base / "worktrees", "logs": base / "logs", "dashboard": base / "dashboard.html", "server": base / "server.json",
+        "control": base / "control.json", "merge_lock": base / "merge.lock",
     }
 
 def is_git_repo(repo_dir: Path) -> bool:
@@ -182,9 +219,34 @@ def _file_lock(f: Any, timeout: float = 15.0) -> Iterator[None]:
             try: f.seek(0x7fffffff); msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
             except OSError: pass
     else:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | (fcntl.LOCK_NB if timeout == 0 else 0))
+        except BlockingIOError as exc:
+            raise TimeoutError("项目正在执行其他操作") from exc
         try: yield
         finally: fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+@contextmanager
+def project_lock(project_dir: Path) -> Iterator[None]:
+    """Serialize run, merge, cleanup and post-run wakes across CLI and HTTP processes."""
+    path = hive_paths(project_dir)["merge_lock"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with checked_file(path).open("a+", encoding="utf-8") as f, _file_lock(f, timeout=0):
+        yield
+
+
+def safe_worktree(project_dir: Path, task: dict[str, Any]) -> Path | None:
+    root = hive_paths(project_dir)["worktrees"]
+    branch, value = task.get("branch"), task.get("worktree")
+    if not isinstance(branch, str) or not branch.startswith("hive/") or not isinstance(value, str) or not value:
+        return None
+    wt = Path(value)
+    if (wt.parent != root or wt.name in ("", ".", "..") or branch != "hive/" + wt.name
+            or wt.is_symlink() or root.is_symlink() or root.parent.is_symlink()
+            or wt.resolve().parent != root.resolve()):
+        return None
+    return wt
+
 
 def append_board(project_dir: Path, sender: str, event_type: str, message: str,
                  mentions: list[str] | None = None, task_id: str | None = None, meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -193,7 +255,7 @@ def append_board(project_dir: Path, sender: str, event_type: str, message: str,
     rec = {"ts": now_iso(), "seq": 0, "from": sender, "to": mentions or ["@all"],
            "type": event_type, "task_id": task_id, "message": message, "meta": meta or {}}
     with _LOCK:
-        with paths["board"].open("a+", encoding="utf-8") as f:
+        with checked_file(paths["board"]).open("a+", encoding="utf-8") as f:
             with _file_lock(f):
                 f.seek(0)
                 rec["seq"] = sum(1 for ln in f if ln.strip()) + 1
@@ -216,7 +278,7 @@ def enqueue_spawn(project_dir: Path, task_obj: dict[str, Any]) -> None:
     p = hive_paths(project_dir)["spawns"]
     p.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK:
-        with p.open("a+", encoding="utf-8") as f:
+        with checked_file(p).open("a+", encoding="utf-8") as f:
             with _file_lock(f):
                 f.seek(0, os.SEEK_END)
                 f.write(json.dumps(task_obj, ensure_ascii=False) + "\n")
@@ -227,7 +289,7 @@ def drain_spawns(project_dir: Path) -> list[dict[str, Any]]:
     if not p.exists(): return []
     items = []
     with _LOCK:
-        with p.open("r+", encoding="utf-8") as f:
+        with checked_file(p).open("r+", encoding="utf-8") as f:
             with _file_lock(f):
                 f.seek(0)
                 for line in f:
@@ -272,3 +334,20 @@ def check_path_violations(changed_files: list[str], owned: list[str], forbidden:
         if owned and not any(matches(f, p) for p in owned):
             bad.append(f"修改超出分工范围的文件 {f}（允许 {owned}）")
     return bad
+
+
+def load_control(project_dir: Path) -> dict[str, Any]:
+    data = read_object(hive_paths(project_dir)["control"])
+    paused = data.get("paused_workers")
+    return {"paused_workers": [str(x) for x in paused]} if isinstance(paused, list) else {"paused_workers": []}
+
+def set_worker_paused(project_dir: Path, worker: str, paused: bool) -> dict[str, Any]:
+    w = worker if worker.startswith("@") else f"@{worker}"
+    path = hive_paths(project_dir)["control"].with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK, checked_file(path).open("a+", encoding="utf-8") as f, _file_lock(f):
+        cur = set(load_control(project_dir)["paused_workers"])
+        cur.add(w) if paused else cur.discard(w)
+        out = {"paused_workers": sorted(cur)}
+        write_json(hive_paths(project_dir)["control"], out)
+        return out

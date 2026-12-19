@@ -128,6 +128,11 @@ foreach ($root in ($roots | Select-Object -Unique)) {
         Get-ChildItem -LiteralPath $SourceDir -File | Where-Object {
             $_.Extension -in '.py','.md','.html' -or $_.Name -eq 'LICENSE'
         } | Copy-Item -Destination $dest
+        $avatars = Join-Path $SourceDir 'assets\avatars'
+        if (Test-Path -LiteralPath $avatars -PathType Container) {
+            $target = [IO.Directory]::CreateDirectory((Join-Path $dest 'assets\avatars'))
+            Get-ChildItem -LiteralPath $avatars -File -Filter '*.png' | Copy-Item -Destination $target.FullName
+        }
         Write-Warning "无法建立联接，已复制文件。更新时请手动同步：$dest"
     }
 }

@@ -234,7 +234,9 @@ class LoginWithQrTests(unittest.TestCase):
         self.patches = [
             mock.patch.object(hive_desktop.subprocess, "Popen", side_effect=fake_popen),
             mock.patch.object(hive_desktop.subprocess, "run", side_effect=fake_run),
-            mock.patch.object(hive_desktop.time, "sleep", side_effect=lambda s: self.slept.append(s)),
+            # Keep subprocess.wait() polling sleeps out of the login backoff assertions.
+            mock.patch.object(hive_desktop, "time",
+                              mock.Mock(wraps=hive_desktop.time, sleep=self.slept.append)),
         ]
         for p in self.patches:
             p.start()

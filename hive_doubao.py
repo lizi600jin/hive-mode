@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, os, shutil, subprocess, time, tempfile, threading
 from pathlib import Path
 from typing import Any
-from hive_board import DEFAULT_TIMEOUT_SEC
+from hive_board import DEFAULT_TIMEOUT_SEC, checked_file
 from hive_desktop import cli_runtime_exe, minimal_env
 
 
@@ -134,7 +134,7 @@ def call_doubao(work_dir: Path, prompt: str, model: str, effort: str,
         cmd, env = _command(find_doubao_bin(), args)
         if log_file:
             log_file.parent.mkdir(parents=True, exist_ok=True)
-            lf = log_file.open("w", encoding="utf-8", buffering=1)
+            lf = checked_file(log_file).open("w", encoding="utf-8", buffering=1)
             lf.write(f"[开始] 模型={model} 推理强度={effort} 工作目录={work_dir}\n")
         pkw: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
                                "text": True, "encoding": "utf-8", "errors": "replace", "env": env}
@@ -193,9 +193,9 @@ def call_doubao(work_dir: Path, prompt: str, model: str, effort: str,
         if lf: lf.close()
 
 def create_worktree(repo_dir: Path, wt_path: Path, branch: str) -> tuple[bool, str]:
-    if wt_path.exists():
-        subprocess.run(["git", "-C", str(repo_dir), "worktree", "remove", "--force", str(wt_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    subprocess.run(["git", "-C", str(repo_dir), "branch", "-D", branch], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Never discard a retained branch or an existing worktree on a fresh run.
+    if wt_path.exists() or wt_path.is_symlink():
+        return False, "工作树已存在，请先确认并处理原有改动"
     wt_path.parent.mkdir(parents=True, exist_ok=True)
     r = subprocess.run(["git", "-C", str(repo_dir), "worktree", "add", "-b", branch, str(wt_path)],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """v2 Hive CLI: init, doctor, run, resume, spawn, post, board, merge, clean, interactive serve."""
 from __future__ import annotations
-import argparse, errno, http.server, json, os, platform, shutil, signal, subprocess, sys, threading, time, urllib.request, webbrowser
+import argparse, re, errno, http.server, json, os, platform, shutil, signal, subprocess, sys, threading, time, urllib.request, webbrowser
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from hive_board import (
+    checked_file, project_lock, safe_worktree, validate_budget, load_control, set_worker_paused,
     MODEL_CATALOG, MODEL_PRESETS, SKILL_DIR, append_board, enqueue_spawn,
     ensure_git_exclude, hive_paths, is_git_repo, load_state, load_user_config, read_board, effective_config, read_object, write_json, save_state, save_user_config,
 )
-from hive_doubao import DoubaoBinEnvError, find_doubao_bin, list_available_models
+from hive_doubao import get_changed_files, get_diff_preview, DoubaoBinEnvError, find_doubao_bin, list_available_models
 from hive_desktop import (
     NPM_PACKAGE_SPEC, auth_status, bootstrap_doubao_cli, cli_env, cli_runtime_exe, desktop_app_info,
     desktop_skill_roots, desktop_user_data, find_bundled_python, find_node_runtime,
@@ -267,8 +268,7 @@ def _ensure_backend() -> None:
         sys.exit(f"无法确认 Doubao CLI 登录状态（{st.get('message') or 'auth 探测失败'}）：请检查网络后重试，或运行 `hive doctor` 查看详情。")
 
 def _install_dashboard(dest: Path) -> None:
-    if dest.is_symlink():
-        sys.exit("看板目标不能是符号链接")
+    checked_file(dest)
     src = SKILL_DIR / "dashboard.html"
     if not src.is_file():
         sys.exit("插件缺少 dashboard.html，请重新安装")
@@ -352,30 +352,153 @@ def cmd_board(args: argparse.Namespace) -> None:
         while True: os.system("cls" if os.name == "nt" else "clear"); print(render_board(pdir)); time.sleep(args.interval)
     except KeyboardInterrupt: pass
 
-def _do_merge(pdir: Path) -> tuple[bool, str]:
-    if not is_git_repo(pdir): return False, "当前项目不是 Git 仓库。"
-    merged = []
-    for tid, t in load_state(pdir).get("tasks", {}).items():
-        if t.get("status") != "done" or not t.get("branch"): continue
-        br = t["branch"]
-        r = subprocess.run(["git", "-C", str(pdir), "merge", "--no-ff", br, "-m", f"Merge {br} ({tid})"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if r.returncode != 0:
-            subprocess.run(["git", "-C", str(pdir), "merge", "--abort"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            return False, f"合并 {br} 失败，已尝试中止。"
-        merged.append(br)
-        append_board(pdir, "@coordinator", "merge", f"已合并分支 {br} ({tid})", ["@all"], tid)
-    return True, f"已合并 {len(merged)} 个分支。{'、'.join(merged)}"
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(repo), *args], stdin=subprocess.DEVNULL,
+                          capture_output=True, encoding="utf-8", errors="replace")
 
-def _do_clean(pdir: Path, purge: bool = False) -> str:
+
+def _hive_branch(branch: Any) -> bool:
+    return isinstance(branch, str) and bool(re.fullmatch(r"hive/[\w-]+", branch))
+
+
+def preflight_merge_conflicts(pdir: Path) -> dict[str, Any]:
+    ready, conflicts = [], []
+    result = {"ok": False, "ready": ready, "conflicts": conflicts}
+    if not is_git_repo(pdir):
+        return {**result, "error": "当前项目不是 Git 仓库"}
+    head = _git(pdir, "rev-parse", "--verify", "HEAD")
+    if head.returncode:
+        return {**result, "error": "仓库尚无初始提交"}
+    dirty = _git(pdir, "status", "--porcelain", "--untracked-files=no")
+    if dirty.returncode or dirty.stdout or _git(pdir, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
+        return {**result, "error": "请先处理当前工作区的改动或未完成的合并"}
+    # Fold each successful merge into the next probe without updating HEAD or the index.
+    tree = head.stdout.strip()
+    parents = [tree]
+    for tid, t in load_state(pdir).get("tasks", {}).items():
+        if t.get("status") != "done" or not t.get("branch") or t.get("cleaned"):
+            continue
+        br = t["branch"]
+        if not _hive_branch(br):
+            return {**result, "error": "任务分支名称无效"}
+        ref = _git(pdir, "rev-parse", "--verify", "refs/heads/" + br)
+        if ref.returncode:
+            return {**result, "error": f"任务分支不存在：{br}"}
+        oid = ref.stdout.strip()
+        if _git(pdir, "merge-base", "--is-ancestor", oid, "HEAD").returncode == 0 or oid in parents:
+            continue
+        if len(parents) == 1:
+            args = [tree, oid]
+        else:
+            base = _git(pdir, "merge-base", "--all", oid, *parents)
+            if base.returncode or len(base.stdout.splitlines()) != 1:
+                return {**result, "error": f"{br} 缺少唯一的合并基点，请手动检查"}
+            args = ["--merge-base=" + base.stdout.strip(), tree, oid]
+        probe = _git(pdir, "merge-tree", "--write-tree", *args)
+        item = {"task_id": tid, "branch": br, "worker": t.get("worker", ""), "oid": oid}
+        if probe.returncode == 1:
+            detail = " | ".join(probe.stdout.strip().splitlines()[1:5]) or "内容冲突"
+            conflicts.append({**item, "detail": detail[:400]})
+        elif probe.returncode or not probe.stdout.strip():
+            return {**result, "error": f"无法预检 {br}，请检查 Git 版本与仓库状态。{probe.stderr[:180]}"}
+        else:
+            tree = probe.stdout.splitlines()[0]
+            parents.append(oid)
+            ready.append(item)
+    return {**result, "ok": not conflicts, "head": parents[0], "tree": tree}
+
+
+def _do_merge(pdir: Path) -> tuple[bool, str]:
+    try:
+        with project_lock(pdir):
+            pf = preflight_merge_conflicts(pdir)
+            if not pf["ok"]:
+                return False, pf.get("error") or "合并预检发现冲突：" + "；".join(
+                    f"{c['branch']}: {c['detail']}" for c in pf["conflicts"])
+            merged = []
+            head = pf["head"]
+            for item in pf["ready"]:
+                tid, br = item["task_id"], item["branch"]
+                if (_git(pdir, "rev-parse", "HEAD").stdout.strip() != head or
+                        _git(pdir, "rev-parse", "--verify", "refs/heads/" + br).stdout.strip() != item["oid"]):
+                    return False, f"预检后分支发生变化，已停止。已合并 {len(merged)} 个分支。"
+                r = _git(pdir, "merge", "--no-ff", "-m", f"Merge {br} ({tid})", item["oid"])
+                if r.returncode:
+                    return False, f"合并 {br} 失败，已合并 {len(merged)} 个分支。请检查 Git 状态。{r.stderr[:180]}"
+                merged.append(br)
+                head = _git(pdir, "rev-parse", "HEAD").stdout.strip()
+                append_board(pdir, "@coordinator", "merge", f"已合并分支 {br} ({tid})", ["@all"], tid)
+            return True, f"已合并 {len(merged)} 个分支。{'、'.join(merged)}"
+    except TimeoutError:
+        return False, "项目忙，请等运行、合并或清理结束后重试"
+
+
+def _do_clean(pdir: Path, purge: bool = False, force: bool = False) -> str:
+    try:
+        with project_lock(pdir):
+            return _clean_locked(pdir, purge, force)
+    except TimeoutError:
+        return "项目忙，未执行清理"
+
+
+def _clean_locked(pdir: Path, purge: bool, force: bool) -> str:
     paths = hive_paths(pdir)
+    state = load_state(pdir)
+    preserved = []
+    changed = False
     if is_git_repo(pdir):
-        for t in load_state(pdir).get("tasks", {}).values():
-            wt, br = t.get("worktree"), t.get("branch")
-            if wt and Path(wt).exists(): subprocess.run(["git", "-C", str(pdir), "worktree", "remove", "--force", wt], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if br: subprocess.run(["git", "-C", str(pdir), "branch", "-D", br], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        subprocess.run(["git", "-C", str(pdir), "worktree", "prune"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if purge and paths["base"].exists():
-        shutil.rmtree(paths["base"]); return "Purged .hive directory."
+        for tid, t in state.get("tasks", {}).items():
+            br = t.get("branch")
+            if not br or t.get("cleaned"):
+                continue
+            if not _hive_branch(br):
+                preserved.append(str(tid))
+                continue
+            ref = "refs/heads/" + br
+            if not force and _git(pdir, "merge-base", "--is-ancestor", ref, "HEAD").returncode:
+                preserved.append(br)
+                continue
+            if t.get("worktree"):
+                wt = safe_worktree(pdir, t)
+                if wt is None:
+                    preserved.append(br)
+                    continue
+                if wt.exists():
+                    if _git(wt, "symbolic-ref", "-q", "HEAD").stdout.strip() != ref:
+                        preserved.append(br)
+                        continue
+                    if not force:
+                        dirty = _git(wt, "status", "--porcelain", "--ignored", "-uall")
+                        if dirty.returncode or dirty.stdout:
+                            preserved.append(br)
+                            continue
+                    flags = ["--force"] if force else []
+                    if _git(pdir, "worktree", "remove", *flags, str(wt)).returncode:
+                        preserved.append(br)
+                        continue
+            if _git(pdir, "branch", "-D" if force else "-d", "--", br).returncode:
+                preserved.append(br)
+                continue
+            t["cleaned"] = True
+            changed = True
+    if changed:
+        save_state(pdir, state)
+    if preserved:
+        return "已保留未合并、有本地改动或无法安全删除的任务：" + "、".join(preserved)
+    if purge:
+        root = paths["worktrees"]
+        if root.is_symlink() or (root.exists() and any(root.iterdir())):
+            return "仍有工作树，已跳过删除 .hive 目录。"
+        if _probe_server(pdir):
+            return "看板正在运行，请先执行 hive stop 再删除 .hive 目录。"
+        # Keep the open lock inode stable, including on Windows.
+        for path in paths["base"].iterdir():
+            if path != paths["merge_lock"]:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+        return "已清空 .hive 项目数据，保留项目锁。"
     return "已执行工作树和蜂巢分支清理。"
 
 def _probe_server(pdir: Path) -> dict[str, Any] | None:
@@ -432,9 +555,10 @@ def validate_config(body: dict[str, Any], current: dict[str, Any]) -> dict[str, 
         raise ValueError("并发数必须是 1 到 5 的整数")
     if type(body.get("save_global", False)) is not bool:
         raise ValueError("全局默认选项必须为布尔值")
+    bc = validate_budget(body.get("budget_cap", current.get("budget_cap", 0.0)))
     models = {m["id"]: m["efforts"] for m in list_available_models(MODEL_CATALOG)}
     base = MODEL_PRESETS.get(name, current)
-    cfg = {"preset": name, "max_workers": pool}
+    cfg = {"preset": name, "max_workers": pool, "budget_cap": bc}
     for role, label in (("worker", "执行"), ("verifier", "验收"), ("final_verifier", "终审")):
         mk, ek = role + "_model", role + "_effort"
         model, effort = body.get(mk, base[mk]), body.get(ek, base[ek])
@@ -467,7 +591,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         log_f = paths["base"] / "serve.log"
         cmd = [sys.executable, str(Path(__file__).resolve()), "serve", "-p", str(pdir), "--port", str(args.port)]
         env = os.environ.copy(); env["PYTHONUTF8"] = "1"; env["PYTHONIOENCODING"] = "utf-8"
-        with log_f.open("ab") as lf:
+        with checked_file(log_f).open("ab") as lf:
             pkw: dict[str, Any] = {"cwd": str(pdir), "env": env, "stdin": subprocess.DEVNULL, "stdout": lf, "stderr": subprocess.STDOUT, "close_fds": True}
             if os.name == "nt":
                 pkw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -516,7 +640,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 return self._json(403, {"error": "仅允许本机同源请求"})
             try:
                 self._get()
-            except (ValueError, OSError):
+            except (ValueError, OSError, subprocess.SubprocessError):
                 self._json(500, {"error": "读取失败，请检查项目文件和权限"})
 
         def _get(self) -> None:
@@ -549,6 +673,33 @@ def cmd_serve(args: argparse.Namespace) -> None:
                         f.seek(max(0, os.fstat(f.fileno()).st_size - 24000))
                         txt = f.read(24000).decode("utf-8", errors="replace")[-6000:]
                 return self._json(200, {"file": logs[0].name if logs else "", "text": txt})
+            if u.path == "/api/merge_preflight":
+                return self._json(200, preflight_merge_conflicts(pdir))
+            if u.path == "/api/control":
+                return self._json(200, {"ok": True, "control": load_control(pdir)})
+            if u.path == "/api/diff":
+                tid = parse_qs(u.query).get("task", [""])[0].strip()
+                t = load_state(pdir).get("tasks", {}).get(tid)
+                if not t: return self._json(404, {"error": "任务不存在"})
+                wt = safe_worktree(pdir, t)
+                files = t.get("changed_files") or (get_changed_files(wt) if wt and wt.exists() else [])
+                diff = t.get("diff_preview") or (get_diff_preview(wt) if wt and wt.exists() else "")
+                return self._json(200, {"ok": True, "task_id": tid, "worker": t.get("worker", ""), "status": t.get("status", ""),
+                    "changed_files": files, "diff_preview": diff, "verify_report": t.get("verify_report", ""),
+                    "est_cost": t.get("est_cost", 0.0), "last_error_kind": t.get("last_error_kind", "")})
+            if u.path.startswith("/assets/avatars/"):
+                name = u.path[len("/assets/avatars/"):]
+                allowed = {f"{m}.{e}" for m in ("deepseek", "kimi", "qwen", "glm", "doubao") for e in ("png", "webp", "jpg")}
+                if name not in allowed: return self._json(404, {"error": "头像资源不存在"})
+                av_dir = SKILL_DIR / "assets" / "avatars"
+                fp = av_dir / name
+                if fp.resolve() != fp or fp.is_symlink() or not fp.is_file():
+                    return self._json(404, {"error": "头像尚未生成"})
+                ctype = {"png": "image/png", "webp": "image/webp", "jpg": "image/jpeg"}[name.rsplit(".", 1)[1]]
+                raw = fp.read_bytes()
+                self.send_response(200); self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-cache"); self.send_header("Content-Length", str(len(raw)))
+                self.end_headers(); self.wfile.write(raw); return
             if u.path == "/":
                 self.path = "/dashboard.html"
             elif u.path not in ("/dashboard.html", "/state.json", "/board.jsonl"):
@@ -605,17 +756,39 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 msg = msg.strip()
                 if not msg: return self._json(400, {"error": "指令不能为空"})
                 st = load_state(pdir)
-                wake = bool(body.get("wake")) and to != "@all"
+                if not isinstance(body.get("wake", False), bool):
+                    raise ValueError("唤醒选项必须为布尔值")
+                wake = body.get("wake", False) and to != "@all"
                 rec = append_board(pdir, "@owner", "steer", msg, [to], meta={"wake": wake})
                 # During a run the scheduler owns state and handles mentions itself.
                 if wake and st.get("status") != "running":
-                    threading.Thread(target=wake_member_for_mention, args=(pdir, st, api_lock, to, rec, False), daemon=True).start()
+                    def wake_idle() -> None:
+                        try:
+                            with project_lock(pdir):
+                                latest = load_state(pdir)
+                                wake_member_for_mention(pdir, latest, api_lock, to, rec, bool(latest.get("dry_run")))
+                        except TimeoutError:
+                            append_board(pdir, "@monitor", "alert", "项目忙，指令已记录，未额外唤醒。", [to])
+                    threading.Thread(target=wake_idle, daemon=True).start()
                 return self._json(200, {"ok": True, "seq": rec["seq"]})
             if self.path == "/api/action":
-                if body.get("action") == "merge":
+                act = body.get("action")
+                if act == "merge_preflight":
+                    return self._json(200, preflight_merge_conflicts(pdir))
+                if act == "merge":
                     ok, m = _do_merge(pdir); return self._json(200 if ok else 409, {"ok": ok, "msg": m})
-                if body.get("action") == "clean":
-                    return self._json(200, {"ok": True, "msg": _do_clean(pdir, False)})
+                if act == "clean":
+                    if body.get("force", False) is not False:
+                        raise ValueError("看板仅支持安全清理，强制删除请使用命令行")
+                    return self._json(200, {"ok": True, "msg": _do_clean(pdir)})
+                if act in ("pause_worker", "resume_worker"):
+                    w = str(body.get("worker", "")).strip()
+                    if load_state(pdir).get("members", {}).get(w, {}).get("role") != "worker":
+                        return self._json(400, {"error": "worker 参数无效"})
+                    paused = (act == "pause_worker")
+                    ctrl = set_worker_paused(pdir, w, paused)
+                    append_board(pdir, "@owner", "control", f"{'暂停' if paused else '恢复'} {w} 调度", [w])
+                    return self._json(200, {"ok": True, "control": ctrl, "msg": f"已{'暂停' if paused else '恢复'} {w}"})
             return self._json(404, {"error": "接口不存在"})
     class Server(http.server.ThreadingHTTPServer):
         allow_reuse_address = os.name != "nt"
@@ -662,8 +835,8 @@ def main() -> None:
     sp.set_defaults(fn=cmd_login)
     sp = sub.add_parser("merge"); sp.add_argument("-p", "--project", default=".")
     sp.set_defaults(fn=lambda a: (lambda ok, m: (print(m), sys.exit(0 if ok else 1)))(*_do_merge(Path(a.project).resolve())))
-    sp = sub.add_parser("clean"); sp.add_argument("-p", "--project", default="."); sp.add_argument("--purge", action="store_true")
-    sp.set_defaults(fn=lambda a: print(_do_clean(Path(a.project).resolve(), a.purge)))
+    sp = sub.add_parser("clean"); sp.add_argument("-p", "--project", default="."); sp.add_argument("--purge", action="store_true"); sp.add_argument("--force", action="store_true")
+    sp.set_defaults(fn=lambda a: print(_do_clean(Path(a.project).resolve(), a.purge, a.force)))
     sp = sub.add_parser("post"); sp.add_argument("-p", "--project", default=".")
     sp.add_argument("--from", dest="sender", required=True); sp.add_argument("--to", default="@all")
     sp.add_argument("--type", default="note"); sp.add_argument("--task", default=None)
@@ -684,7 +857,11 @@ def main() -> None:
     sp = sub.add_parser("serve"); sp.add_argument("-p", "--project", default="."); sp.add_argument("--port", type=int, default=8765)
     sp.add_argument("--daemon", action="store_true"); sp.add_argument("--open", action="store_true"); sp.set_defaults(fn=cmd_serve)
     sp = sub.add_parser("stop"); sp.add_argument("-p", "--project", default="."); sp.set_defaults(fn=cmd_stop)
-    args = ap.parse_args(); args.fn(args)
+    args = ap.parse_args()
+    try:
+        args.fn(args)
+    except (ValueError, TimeoutError) as exc:
+        sys.exit(str(exc))
 
 if __name__ == "__main__":
     main()

@@ -56,6 +56,7 @@ link_skill() {
   mkdir -p "$dest"
   cp -f "$SRC_DIR"/*.py "$SRC_DIR"/*.md "$SRC_DIR"/*.html "$dest/" 2>/dev/null || true
   [[ -f "$SRC_DIR/LICENSE" ]] && cp -f "$SRC_DIR/LICENSE" "$dest/" || true
+  if [[ -d "$SRC_DIR/assets/avatars" ]]; then mkdir -p "$dest/assets/avatars" && cp -f "$SRC_DIR/assets/avatars"/*.png "$dest/assets/avatars/" 2>/dev/null || true; fi
   echo "[复制] 无法创建符号链接，已复制插件文件到 $dest（更新时请手动同步）" >&2
 }
 
