@@ -16,7 +16,19 @@
 
 </div>
 
-> **演示视频 / 控制台预览**：克隆本仓库后运行 `promo/hive_mode_launch.mp4` 观看 60 秒官方代码渲染宣传片，或执行 `hive serve -p . --daemon --open` 打开全中文实时交互控制台。
+> **v2.0 实时交互控制台**：执行 `hive serve -p . --daemon --open` 打开全新 Mission Control 看板（深浅双主题、**🎀 Q版娘化 ↔ ⚡ 官方模型 Logo** 一键切肤、自定义模型外号、实时积分熔断护栏与 `git merge-tree` 冲突雷达）。
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center"><img src="./assets/avatars/deepseek.png" width="84" /><br/><sub><b>DeepSeek</b> · 大肥鱼</sub></td>
+    <td align="center"><img src="./assets/avatars/glm.png" width="84" /><br/><sub><b>GLM</b> · 嘎啦嘛</sub></td>
+    <td align="center"><img src="./assets/avatars/qwen.png" width="84" /><br/><sub><b>Qwen</b> · 千问大小姐</sub></td>
+    <td align="center"><img src="./assets/avatars/kimi.png" width="84" /><br/><sub><b>Kimi</b> · 月之暗面</sub></td>
+    <td align="center"><img src="./assets/avatars/doubao.png" width="84" /><br/><sub><b>Doubao</b> · 豆包</sub></td>
+  </tr>
+</table>
+</div>
 
 ---
 
@@ -24,7 +36,7 @@
 
 - **💰 0.01x 超低积分主力 + 旗舰终审**：85%+ 的并行编码、调研与首轮验证由 `DeepSeek V4.1 Flash 1214 (0.01x)` 完成，疑难返工与跨模块总装终审交由 `Kimi K3.1 Pro (0.95x)` 把关，综合成本降低近一个数量级。
 - **🪶 零第三方依赖，无需 tmux / Orca**：纯 Python 标准库实现，Windows 豆包桌面版、macOS 豆包桌面版、Linux / macOS / Windows 普通 Doubao CLI 开箱即用，支持多窗口同时运行不同项目（端口自动递增 + `/api/health` 身份校验）。
-- **🎛️ 全中文交互式 Web 控制台 + 模型分工侧边栏**：实时查看成员花名册、任务分工条、Markdown 黑板流、SVG 通信拓扑回放，点击顶栏 **`⚙ 模型分工`** 随时切换预设或逐角色自定义模型，可选设为新项目默认。
+- **🎛️ 全中文交互式 Web 控制台 + 模型分工侧边栏**：实时查看成员花名册、任务分工条、Markdown 黑板流、SVG 通信拓扑回放，点击顶栏 **`⚙ 模型与积分`** 随时切换预设、设置积分上限、自定义模型外号，支持单 Worker 暂停/恢复、`git merge-tree` 跨分支冲突预检与非破坏性安全清理。
 
 ## 30 秒快速上手
 
