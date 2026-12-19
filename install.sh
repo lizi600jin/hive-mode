@@ -3,9 +3,32 @@ set -euo pipefail
 SRC_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 BIN_DIR="${HIVE_BIN_DIR:-$HOME/.local/bin}"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-PYTHON="$(command -v python3 || true)"
-if [[ -z "$PYTHON" ]]; then echo "需要安装 Python 3.10 或更高版本" >&2; exit 1; fi
-"$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else "需要 Python 3.10 或更高版本")'
+find_python() {
+  local c
+  for c in python3 python; do
+    if command -v "$c" >/dev/null 2>&1; then
+      if "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then
+        command -v "$c"; return 0
+      fi
+    fi
+  done
+  # Doubao desktop bundled Python runtime (sandbox_runtime/bases/*/python)
+  local ud bases d
+  for ud in "$HOME/Library/Application Support/Doubao/User Data" "$HOME/Library/Application Support/Doubao" "${XDG_DATA_HOME:-$HOME/.local/share}/Doubao/User Data" "$HOME/.config/Doubao/User Data"; do
+    bases="$ud/sandbox_runtime/bases"
+    [[ -d "$bases" ]] || continue
+    for d in "$bases"/*; do
+      for c in "$d/python/bin/python3" "$d/python/bin/python"; do
+        if [[ -x "$c" ]] && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then
+          echo "$c"; return 0
+        fi
+      done
+    done
+  done
+  return 1
+}
+PYTHON="$(find_python || true)"
+if [[ -z "$PYTHON" ]]; then echo "需要安装 Python 3.10 或更高版本（或安装豆包桌面版以复用其内置 Python 运行时）" >&2; exit 1; fi
 
 link_skill() {
   local dir="$1" dest="$1/hive-mode"

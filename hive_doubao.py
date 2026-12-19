@@ -4,12 +4,13 @@ import json, os, shutil, subprocess, time, tempfile, threading
 from pathlib import Path
 from typing import Any
 from hive_board import DEFAULT_TIMEOUT_SEC
+from hive_desktop import cli_runtime_exe
 
 def find_doubao_bin() -> str:
     def usable(path: Path) -> bool:
         return path.is_file() and (os.name == "nt" or os.access(path, os.X_OK))
 
-    for key in ("DOUBAO_BIN", "DOUBAO_EXE"):
+    for key in ("HIVE_DOUBAO_BIN", "DOUBAO_BIN", "DOUBAO_EXE"):
         value = os.environ.get(key, "").strip().strip('"')
         if value:
             path = Path(os.path.expandvars(value)).expanduser().absolute()
@@ -17,32 +18,39 @@ def find_doubao_bin() -> str:
                 return str(path)
             raise FileNotFoundError(f"{key} 未指向可执行的 Doubao CLI，请检查路径")
 
-    home = Path.home()
-    candidates = []
+    candidates: list[Path] = []
+    # 1) Native runtime laid down by the official npm installer (also auto-provisioned
+    #    by `hive doctor --fix` through the Doubao desktop's bundled Node.js).
+    native = cli_runtime_exe()
+    if native:
+        candidates.append(native)
+    # 2) Global npm shims / PATH.
     if os.name == "nt":
+        candidates.extend(Path(p) for n in ("doubao.exe", "doubao.cmd", "doubao.bat")
+                          if (p := shutil.which(n)))
         for key in ("LOCALAPPDATA", "APPDATA"):
             if os.environ.get(key):
                 root = Path(os.environ[key])
                 candidates.append(root / "doubao_cli/app/current/doubao.exe")
-        candidates.extend(Path(p) for n in ("doubao.exe", "doubao.cmd", "doubao.bat")
-                          if (p := shutil.which(n)))
         if os.environ.get("APPDATA"):
             candidates.append(Path(os.environ["APPDATA"]) / "npm/doubao.cmd")
     else:
         found = shutil.which("doubao")
         if found:
-            return os.path.abspath(found)
-        data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
-        candidates.extend([data / "doubao_cli/app/current/doubao",
-                           home / "Library/Application Support/doubao_cli/app/current/doubao",
-                           home / ".local/bin/doubao", home / ".npm-global/bin/doubao",
+            candidates.append(Path(found))
+        home = Path.home()
+        # 3) Legacy locations.
+        candidates.extend([home / ".local/bin/doubao", home / ".npm-global/bin/doubao",
                            Path("/opt/homebrew/bin/doubao"), Path("/usr/local/bin/doubao")])
         nvm = Path(os.environ.get("NVM_DIR") or home / ".nvm") / "versions/node"
         candidates.extend(sorted(nvm.glob("*/bin/doubao"), reverse=True))
     for path in candidates:
         if usable(path):
             return str(path.absolute())
-    raise FileNotFoundError("找不到 Doubao CLI，请安装后加入 PATH，或设置 DOUBAO_BIN 指向命令行程序")
+    raise FileNotFoundError(
+        "未检测到 Doubao CLI。豆包桌面版内可直接运行 `hive doctor --fix` 自动安装（复用桌面版自带 Node.js），"
+        "再用 `hive login` 扫码登录；也可手动执行 `npm install -g @bytedance/doubao-cli` 或设置 DOUBAO_BIN。"
+    )
 
 def _command(binary: str, args: list[str]) -> tuple[list[str] | str, dict[str, str]]:
     env = os.environ.copy()

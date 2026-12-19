@@ -1,30 +1,74 @@
 ﻿#Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$SourceDir = $PSScriptRoot,
+    [string]$SourceDir = '',
     [string]$SkillName = 'hive-mode',
     [string]$BinDir = (Join-Path $env:LOCALAPPDATA 'Programs\hive-mode')
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# PowerShell 5.1 leaves $PSScriptRoot empty in param() defaults under -File; resolve it here.
+if (-not $SourceDir) {
+    if ($PSScriptRoot) { $SourceDir = $PSScriptRoot }
+    elseif ($MyInvocation.MyCommand.Path) { $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+}
+if (-not $SourceDir) { throw '无法确定插件源码目录，请传入 -SourceDir' }
 $SourceDir = (Resolve-Path -LiteralPath $SourceDir).Path
 if (-not (Test-Path -LiteralPath (Join-Path $SourceDir 'SKILL.md'))) {
     throw "未在 '$SourceDir' 找到 SKILL.md"
 }
 
+function Test-XPy {
+    param([string]$exe, [string[]]$prefixArgs = @())
+    if (-not (Test-Path -LiteralPath $exe)) { return $false }
+    try {
+        & $exe @prefixArgs -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
 $python = $null
-foreach ($candidate in @('py','python','python3')) {
-    if (Get-Command "$candidate.exe" -ErrorAction SilentlyContinue) {
-        $opts = @()
-        if ($candidate -eq 'py') { $opts = @('-3') }
-        & "$candidate.exe" @opts -c 'import sys; sys.exit(sys.version_info < (3,10))' 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $python = (@("$candidate.exe") + $opts) -join ' '
-            break
+$pythonSource = ''
+# 1) System Python on PATH.
+foreach ($candidate in @('py', 'python', 'python3')) {
+    $cmd = Get-Command "$candidate.exe" -ErrorAction SilentlyContinue
+    if (-not $cmd) { $cmd = Get-Command $candidate -ErrorAction SilentlyContinue }
+    if (-not $cmd) { continue }
+    $exe = $cmd.Source
+    $opts = @()
+    if ($candidate -eq 'py') { $opts = @('-3') }
+    if (-not (Test-XPy $exe $opts)) { continue }
+    if ($candidate -eq 'py') {
+        $python = 'py.exe -3'
+    } else {
+        $python = '"' + $exe + '"'
+    }
+    $pythonSource = $exe
+    break
+}
+# 2) Doubao desktop bundled Python runtime (sandbox_runtime\bases\*\python\python.exe).
+if (-not $python) {
+    $userDataRoots = @()
+    foreach ($dataRoot in (@($env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ } | Select-Object -Unique)) {
+        $userDataRoots += (Join-Path $dataRoot 'Doubao\User Data')
+    }
+    foreach ($ud in $userDataRoots) {
+        $bases = Join-Path $ud 'sandbox_runtime\bases'
+        if (-not (Test-Path -LiteralPath $bases)) { continue }
+        $cands = Get-ChildItem -LiteralPath $bases -Directory -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            ForEach-Object { Join-Path $_.FullName 'python\python.exe' }
+        foreach ($pyExe in $cands) {
+            if (Test-XPy $pyExe) {
+                $python = '"' + $pyExe + '"'
+                $pythonSource = $pyExe
+                break
+            }
         }
+        if ($python) { break }
     }
 }
-if (-not $python) { throw '需要安装 Python 3.10 或更高版本并加入 PATH' }
+if (-not $python) { throw '需要安装 Python 3.10 或更高版本（或安装豆包桌面版以复用其内置 Python 运行时）' }
 
 $roots = [System.Collections.Generic.List[string]]::new()
 if ($env:HIVE_SKILL_DIR) {
@@ -62,7 +106,6 @@ foreach ($p in @((Join-Path $env:USERPROFILE 'Doubao\skills'), (Join-Path $env:U
     New-Item -ItemType Directory -Path $p -Force | Out-Null
     $roots.Add($p)
 }
-
 foreach ($root in ($roots | Select-Object -Unique)) {
     $dest = Join-Path $root $SkillName
     if ($dest -eq $SourceDir) { continue }
@@ -88,19 +131,17 @@ foreach ($root in ($roots | Select-Object -Unique)) {
         Write-Warning "无法建立联接，已复制文件。更新时请手动同步：$dest"
     }
 }
-
 $BinDir = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir)).FullName
 $cliPy = Join-Path $SourceDir 'hive_cli.py'
 $cmdPath = Join-Path $BinDir 'hive.cmd'
 $cliPy = $cliPy.Replace('%', '%%')
 $cmdBody = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nchcp 65001 >nul`r`nset `"PYTHONUTF8=1`"`r`nset `"PYTHONIOENCODING=utf-8`"`r`n$python -X utf8 `"$cliPy`" %*`r`n"
 [IO.File]::WriteAllText($cmdPath, $cmdBody, [Text.UTF8Encoding]::new($false))
-Write-Host "[bin] $cmdPath"
-
+Write-Host "[bin] $cmdPath (Python: $pythonSource)"
 $uPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $parts = @(); if ($uPath) { $parts = $uPath -split ';' | Where-Object { $_ -ne '' } }
 if (-not ($parts | Where-Object { $_.TrimEnd('\').Equals($BinDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) })) {
     [Environment]::SetEnvironmentVariable('Path', ((@($parts) + $BinDir) -join ';'), 'User')
     Write-Host "[path] 已添加 $BinDir 到用户 PATH（重开终端或重启豆包桌面版生效）"
 }
-Write-Host "安装完成！重启终端后运行 hive doctor，或在豆包对话中输入 hive mode 加任务描述。"
+Write-Host "安装完成！豆包桌面版已接入本插件。重启终端/豆包后运行 hive doctor -p . 自检；首次使用 CLI 时执行 hive doctor --fix 和 hive login。"

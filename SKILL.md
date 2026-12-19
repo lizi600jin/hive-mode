@@ -22,6 +22,12 @@ description: "完全对标 Google Antigravity /swarm（蜂巢模式 v2，跨平�
 
 ## 你必须自动执行的完整流水线
 
+0. **环境自检与桌面版零配置接入（先做，别让用户手动敲命令）**：
+   - 先执行 `hive doctor -p .`，按输出处理：
+     - `状态：就绪`（退出码 0）→ 直接进入第 1 步。
+     - `Doubao CLI：未安装`（退出码 1）→ 自动执行 `hive doctor --fix`（复用豆包桌面版内置 Node.js 安装官方 `@bytedance/doubao-cli`），无需用户参与。
+     - `登录状态：未登录`（退出码 2）→ 执行 `hive login` 并保持该进程运行直到扫码完成：从输出中提取 `HIVE_LOGIN_QR=`（或 `QR_IMAGE=`）后面的二维码图片路径，把该 PNG 以图片形式直接展示给用户（豆包桌面版对话中必须真正显示出二维码图片，而不是只贴路径或链接），提示用户用豆包移动端扫码并在手机上确认；扫码期间继续读取 `hive login` 进程输出，进程成功退出后再继续。
+   - 禁止在未就绪时直接 `hive run`；禁止让用户自己装 CLI 或自己敲 `hive login`。
 1. **极速初始化并拆单（严禁主豆包自己重度调研！）**：
    - **第 1 条命令**立刻运行 `hive init -p .`（非 Git 仓库自动降级为路径隔离；**严禁**去翻读 `hive_cli.py` 等插件源码）。
    - 主豆包最多只做 **2–3 次轻量目录扫描**，然后立刻把调研、分析、编码、测试全部拆成并行子任务写入 `.hive/plan.json`（用户未指定时省略 `preset` 和 `max_workers`，沿用项目或全局配置），把重活交给 `0.01x` 的并发 Workers。
@@ -29,7 +35,8 @@ description: "完全对标 Google Antigravity /swarm（蜂巢模式 v2，跨平�
    - 运行 `hive serve -p . --daemon --open`（Linux / macOS / Windows 通用，自动避开已占用端口并写入 `.hive/server.json`，无需 `nohup`）。
    - **重要**：若你接下来要调用阻塞式的 `hive run -p .`，**必须先在给用户的消息里把控制台 URL（`HIVE_DASHBOARD_URL`）和中文任务分工表发出来**，或者先输出提示再执行，严禁静默阻塞导致用户看不到网址！
 3. **全自动运行与中断恢复**：
-   - 执行 `hive run -p .`（若中途中断用 `hive resume -p .` 断点续跑；停止本项目看板用 `hive stop -p .`）。
+   - 执行 `hive run -p .`（若中途中断用 `hive resume -p .` 断点续跑；停止本项目看板用 `hive stop -p .`）。`hive run` 在缺少 CLI 时会自动安装，并在未登录时明确提示先 `hive login`。
+   - 桌面版补充说明：插件已内置桌面版适配层（`hive doctor` 可查看桌面版版本、技能目录、桌面内置 Python/Node 运行时、Doubao CLI 与登录状态），模型派发实际由插件自动补齐的官方 Doubao CLI 完成；桌面版账号与 CLI 登录相互独立，只需扫码一次。
    - 引擎自动完成：Worktree 隔离 → 并发派发命名 Workers → 路由 Worker 间 `@mention` 实时唤醒 → 吸纳动态 `hive spawn` → 独立 `@verifier` 验收与返工 → `Kimi K3.1 Pro` 跨模块终审。
 4. **汇报并一键收尾**：
    - 读取 `.hive/state.json` 和 `.hive/board.jsonl` 最后的 `final_audit` 与 `summary`，清晰汇报各模块成果、返工记录与终审结论。用户确认后执行 `hive merge -p . && hive clean -p .`。

@@ -28,7 +28,7 @@
 
 ## 30 秒快速上手
 
-请先安装 Python 3.10+，克隆或下载本仓库，进入含 `SKILL.md` 的目录。执行模型任务需要可登录的 Doubao CLI，且支持 `doubao -p -` 读取标准输入。桌面版负责加载技能。使用独立工作树还需要 Git 和已有提交的仓库。
+请先安装豆包桌面版（或独立 Doubao CLI）。克隆或下载本仓库，进入含 `SKILL.md` 的目录执行安装脚本。**桌面版已完整适配**：首次使用时会自动检测并复用桌面版内置的 Node.js 安装官方 Doubao CLI，只需一次扫码登录，无需手动配置。使用独立工作树还需要 Git 和已有提交的仓库。
 
 ### macOS / Linux / WSL
 ```bash
@@ -36,13 +36,21 @@
 ```
 
 ### Windows（PowerShell，无需管理员权限）
-自动扫描 **Windows 豆包桌面版** 与 **独立 Doubao CLI** 的 `.user_skills` 目录创建 NTFS 联接，并将 `hive.cmd` 加入用户 PATH：
+自动扫描 **Windows 豆包桌面版** 与 **独立 Doubao CLI** 的 `.user_skills` 目录创建 NTFS 联接，并将 `hive.cmd` 加入用户 PATH（系统没有 Python 时自动复用桌面版内置 Python 运行时）：
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 首次登录桌面版或 CLI 并创建工作区后运行安装脚本。重启终端和豆包，执行 `hive doctor -p .` 检查环境。脚本保留同名的普通目录和文件。移动源码后请从新位置重新安装。
 
-- **命令路径**。macOS / Linux 请把 `~/.local/bin` 加入 PATH，也可以安装时设置 `HIVE_BIN_DIR`。Windows 支持 `-BinDir`。找不到豆包时，将 `DOUBAO_BIN` 或 `DOUBAO_EXE` 设为 CLI 可执行文件的完整路径，确保启动豆包的进程也能读到该变量。
+### 豆包桌面版零配置接入
+豆包桌面版负责加载技能并运行本插件的命令，但其界面不提供可供并发 Workers 调用的无头模型接口，因此插件会在桌面版内自动补齐官方 CLI 作为模型派发后端，全程无需用户手动敲命令：
+
+1. `hive doctor -p .`：环境自检，展示桌面版版本、技能目录、Python/Node 运行时、Doubao CLI 与登录状态（`--json` 可输出机器可读结果）。
+2. `hive doctor --fix`：未检测到 Doubao CLI 时，复用桌面版 `sandbox_runtime` 内置的 Node.js 18+ 自动安装 `@bytedance/doubao-cli`（安装到 `~/.hive-mode/doubao-cli`，原生运行时落在系统标准的 `doubao_cli/app/current` 目录），并写入 `~/.hive-mode/cli-state.json`。也可用 `HIVE_NPM_REGISTRY` 指定 npm 源。
+3. `hive login`：未登录时向豆包请求二维码并输出 `QR_IMAGE=<路径>` 与 `HIVE_LOGIN_QR=<路径>`，在桌面对话中把该图片直接展示给用户扫码即可。CLI 登录与桌面版账号互相独立，只需扫码一次。
+4. 就绪后正常执行 `hive run -p .` 或直接对豆包说 `hive mode <目标>`；`hive run` 在缺少 CLI 时也会自动安装，并在未登录时给出明确指引。
+
+- **命令路径**。macOS / Linux 请把 `~/.local/bin` 加入 PATH，也可以安装时设置 `HIVE_BIN_DIR`。Windows 支持 `-BinDir`。找不到豆包时，将 `DOUBAO_BIN` / `DOUBAO_EXE` 或 `HIVE_DOUBAO_BIN` 设为 CLI 可执行文件的完整路径，确保启动豆包的进程也能读到该变量。
 - **工作区路径**。脚本会检查当前用户的桌面版配置和独立 CLI 工作区。非标准目录可以在安装前将 `HIVE_SKILL_DIR` 指向实际的 `.user_skills` 目录。Linux 支持 `XDG_DATA_HOME`。
 - **模型分工**。看板保存到 `.hive/config.json` 并同步已有的 `.hive/plan.json`，下次运行生效。勾选全局默认后才会写入 `~/.hive-mode/config.json`。命令行显式预设和计划中的配置优先于默认值。模型列表读取失败时展示内置目录，可用性与价格以实际账号为准。
 
@@ -89,11 +97,13 @@ flowchart LR
 
 ## 常用命令与安全声明
 
+- `hive doctor -p . [--fix] [--login] [--json]`：环境自检 / 自动安装豆包 CLI / 直接进入扫码登录 / JSON 输出
+- `hive login [--timeout 300]`：豆包 CLI 扫码登录（输出 `HIVE_LOGIN_QR=<二维码图片路径>`，桌面版对话中可直接展示图片）
 - `hive serve -p . --daemon --open`：跨平台后台启动看板并打开浏览器（SSH 远程可用 `ssh -L 8765:127.0.0.1:8765 user@host`）
 - `hive board -p . --watch`：纯命令行实时刷新进度
 - `hive resume -p .` / `hive stop -p .`：断点续跑 / 停止当前项目看板
 - `hive merge -p . && hive clean -p .`：合并通过终审的分支并清理 Worktree
-- **隐私与安全**：无任何遥测、无云端中转；看板默认仅绑定 `127.0.0.1`，项目状态和日志保存在 `.hive/`，请勿提交。模型任务通过本机 Doubao CLI 调用模型服务。
+- **隐私与安全**：无任何遥测、无云端中转；看板默认仅绑定 `127.0.0.1`，项目状态和日志保存在 `.hive/`，请勿提交。模型任务通过本机 Doubao CLI 调用模型服务；`hive doctor --fix` 只会从 npm 官方源（或 `HIVE_NPM_REGISTRY` 指定的源）安装字节跳动官方包 `@bytedance/doubao-cli`。
 
 ## 开源协议
 

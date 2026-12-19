@@ -23,7 +23,7 @@
 
 ## Quickstart
 
-Install Python 3.10+ and open the directory containing `SKILL.md` in your checkout. Running model tasks requires a signed-in Doubao CLI supporting `doubao -p -` for stdin, including when the desktop app loads the skill. Worktrees require Git and a repository with an initial commit.
+Install the Doubao desktop app (or standalone Doubao CLI) and open the directory containing `SKILL.md`. The desktop app is fully supported: on first use Hive reuses the desktop-bundled Node.js runtime to auto-install the official Doubao CLI (`@bytedance/doubao-cli`) and only asks for a one-time QR login, so no manual CLI setup is needed. Worktrees require Git and a repository with an initial commit.
 
 ### macOS / Linux / WSL
 ```bash
@@ -31,11 +31,15 @@ Install Python 3.10+ and open the directory containing `SKILL.md` in your checko
 ```
 
 ### Windows (PowerShell, No Admin Required)
+Maps NTFS junctions into the `.user_skills` folders of the Windows Doubao desktop app and standalone Doubao CLI, adds `hive.cmd` to the user PATH, and falls back to the desktop-bundled Python runtime when no system Python is found:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Run the installer after the first workspace has been created. Restart the desktop app and terminal, then run `hive doctor -p .`. On Unix add `~/.local/bin` to PATH or set `HIVE_BIN_DIR` before installing. On Windows use `-BinDir`. Set `HIVE_SKILL_DIR` for a custom `.user_skills` directory and `DOUBAO_BIN` for a custom CLI executable.
+Run the installer after the first workspace has been created. Restart the desktop app and terminal, then run `hive doctor -p .`. On Unix add `~/.local/bin` to PATH or set `HIVE_BIN_DIR` before installing. On Windows use `-BinDir`. Set `HIVE_SKILL_DIR` for a custom `.user_skills` directory and `DOUBAO_BIN` / `DOUBAO_EXE` / `HIVE_DOUBAO_BIN` for a custom CLI executable.
+
+### Zero-config on Doubao Desktop
+The desktop app loads the skill, but its GUI exposes no headless model endpoint for parallel workers. Hive therefore auto-provisions the official CLI as its dispatch backend: `hive doctor -p . [--fix] [--login] [--json]` reports the desktop app, bundled Python/Node runtimes, CLI and login state; `hive doctor --fix` installs `@bytedance/doubao-cli` via the desktop-bundled Node.js (override the npm registry with `HIVE_NPM_REGISTRY`); `hive login` prints `HIVE_LOGIN_QR=<png path>` / `QR_IMAGE=<png path>` for the one-time scan. `hive run` performs the same bootstrap automatically.
 
 The dashboard saves settings for the next run in `.hive/config.json` and updates the existing `.hive/plan.json`. Saving global defaults is optional. The built-in model catalog is a fallback when local model discovery fails.
 

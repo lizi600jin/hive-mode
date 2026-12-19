@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v2 Hive CLI: init, doctor, run, resume, spawn, post, board, merge, clean, interactive serve."""
 from __future__ import annotations
-import argparse, errno, http.server, json, os, shutil, signal, subprocess, sys, threading, time, urllib.request, webbrowser
+import argparse, errno, http.server, json, os, platform, shutil, signal, subprocess, sys, threading, time, urllib.request, webbrowser
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -10,6 +10,11 @@ from hive_board import (
     ensure_git_exclude, hive_paths, is_git_repo, load_state, load_user_config, read_board, effective_config, read_object, write_json, save_state, save_user_config,
 )
 from hive_doubao import find_doubao_bin, list_available_models
+from hive_desktop import (
+    NPM_PACKAGE, auth_status, bootstrap_doubao_cli, cli_runtime_exe, desktop_app_info,
+    desktop_skill_roots, desktop_user_data, find_bundled_python, find_node_runtime,
+    is_desktop_session, login_with_qr,
+)
 from hive_runner import _file_slug, run_hive_plan, wake_member_for_mention
 
 LOOPBACK = "127.0.0.1"
@@ -39,20 +44,150 @@ def _system_ram_gb() -> float:
     except Exception:
         return 8.0
 
-def cmd_doctor(args: argparse.Namespace) -> None:
-    pdir = Path(args.project).resolve()
+def _collect_doctor(pdir: Path) -> dict[str, Any]:
+    """Gather desktop / runtime / Doubao CLI diagnostics (never raises on probe errors)."""
+    desktop = desktop_app_info()
+    desktop["user_data"] = str(desktop_user_data()) if desktop_user_data() else None
+    desktop["skill_roots"] = [str(p) for p in desktop_skill_roots()]
+    desktop["session"] = is_desktop_session()
+
+    bundled_py = find_bundled_python()
+    cur_py = Path(sys.executable)
+    python = {
+        "path": str(cur_py), "version": platform.python_version(),
+        "bundled_in_desktop": bool(bundled_py and (bundled_py == cur_py or os.path.normcase(str(bundled_py.parent)) == os.path.normcase(str(cur_py.parent)))),
+    }
+    node = find_node_runtime()
+    cli: dict[str, Any] | None = None
+    try:
+        bin_path = find_doubao_bin()
+        cli = {"path": bin_path, "version": None, "native": bool(cli_runtime_exe() and Path(bin_path).resolve() == cli_runtime_exe().resolve())}
+        try:
+            r = subprocess.run([bin_path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", timeout=8)
+            cli["version"] = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else None
+        except (OSError, subprocess.SubprocessError):
+            pass
+        auth = auth_status(bin_path)
+    except FileNotFoundError as exc:
+        auth = {"state": "cli_missing", "returncode": -1, "message": str(exc)}
     mem_gb = _system_ram_gb()
     rec_pool = 2 if mem_gb < 6 else (3 if mem_gb < 12 else 5)
+    ready = bool(cli and auth.get("state") == "logged_in")
+    return {
+        "project": str(pdir), "git_repo": is_git_repo(pdir), "session": "desktop" if desktop["session"] else "terminal",
+        "desktop": desktop, "python": python, "node": node, "cli": cli, "auth": auth,
+        "ram_gb": mem_gb, "recommended_max_workers": rec_pool, "ready": ready, "presets": MODEL_PRESETS,
+    }
+
+def _fmt_doctor(rep: dict[str, Any]) -> str:
+    d, py, nd, cli, auth = rep["desktop"], rep["python"], rep["node"], rep["cli"], rep["auth"]
+    lines = ["Hive Mode Doctor", "----------------"]
+    lines.append(f"运行环境   : {'豆包桌面版（助手沙箱会话）' if rep['session'] == 'desktop' else '系统终端 / 独立 CLI'}")
+    if d.get("installed"):
+        lines.append(f"豆包桌面版 : 已安装 {d.get('version') or ''}（{d.get('app_dir')}）".replace("  （", "（"))
+    else:
+        lines.append("豆包桌面版 : 未检测到（不影响独立 CLI 使用）")
+    if d.get("user_data"):
+        lines.append(f"桌面数据   : {d['user_data']}")
+    roots = d.get("skill_roots") or []
+    lines.append(f"技能目录   : {roots[0] if roots else SKILL_DIR}" + (" 等 %d 处" % len(roots) if len(roots) > 1 else ""))
+    lines.append(f"Python     : {py['version']}（{py['path']}）{' [桌面版内置]' if py.get('bundled_in_desktop') else ''}")
+    if nd:
+        lines.append(f"Node.js    : {nd['version']}（{'桌面版内置' if nd['source'] == 'desktop' else '系统'}，用于自动安装 CLI）")
+    else:
+        lines.append("Node.js    : 未检测到（豆包桌面版内置运行时或系统 Node.js 18+ 可用于自动安装 CLI）")
+    if cli:
+        native = "原生运行时" if cli.get("native") else "PATH"
+        lines.append(f"Doubao CLI : {cli.get('version') or '已发现'}（{cli['path']}，{native}）")
+        msg = auth.get("message") or ""
+        if auth.get("state") == "logged_in":
+            lines.append("登录状态   : 已登录" + (f"（{msg}）" if msg and "logged_in" not in msg else ""))
+        else:
+            lines.append(f"登录状态   : 未登录（{msg or '请运行 hive login 扫码'}）")
+    else:
+        lines.append("Doubao CLI : 未安装（运行 `hive doctor --fix` 可复用桌面版自带 Node.js 自动安装）")
+    lines.append(f"系统内存   : {rep['ram_gb']} GiB | Recommended max_workers: {rep['recommended_max_workers']}")
+    lines.append(f"Git 仓库   : {rep['git_repo']} ({rep['project']})")
+    lines.append("模型分工预设 (Dec 2026):")
+    for k, v in rep["presets"].items():
+        lines.append(f"  - {k:<9}: Worker={v['worker_model']} | FastVerify={v['verifier_model']} | FinalAudit={v['final_verifier_model']}")
+    lines.append("状态       : " + ("就绪，可执行 `hive run`" if rep["ready"] else
+                 ("等待登录：运行 `hive login` 扫码" if cli else "等待安装 CLI：运行 `hive doctor --fix`")))
+    return "\n".join(lines)
+
+def _run_login_flow(timeout_sec: int) -> bool:
     try:
-        print(f"Doubao CLI : {find_doubao_bin()}")
+        bin_path = find_doubao_bin()
     except FileNotFoundError as exc:
         print(exc, file=sys.stderr)
+        return False
+    st = auth_status(bin_path)
+    if st["state"] == "logged_in":
+        print(f"豆包 CLI 已登录：{bin_path}")
+        return True
+    print(f"豆包 CLI 尚未登录（{bin_path}），正在请求登录二维码…", flush=True)
+
+    def on_qr(path: str) -> None:
+        print(f"QR_IMAGE={path}", flush=True)
+        print(f"HIVE_LOGIN_QR={path}", flush=True)
+
+    def on_line(text: str) -> None:
+        if text and not text.startswith("QR_IMAGE="):
+            print(text, flush=True)
+
+    res = login_with_qr(bin_path, timeout_sec=timeout_sec, on_qr=on_qr, on_line=on_line)
+    if res["ok"]:
+        print("登录成功，豆包 CLI 已就绪。")
+        return True
+    print(f"登录未完成：{res.get('message') or res.get('state')}", file=sys.stderr)
+    return False
+
+def cmd_doctor(args: argparse.Namespace) -> None:
+    pdir = Path(args.project).resolve()
+    if getattr(args, "fix", False):
+        try:
+            find_doubao_bin()
+        except FileNotFoundError:
+            if not getattr(args, "json", False):
+                print("[hive] 未检测到 Doubao CLI，尝试复用豆包桌面版自带 Node.js 自动安装…", flush=True)
+            res = bootstrap_doubao_cli(progress=(None if getattr(args, "json", False) else lambda m: print(f"[hive] {m}", flush=True)))
+            if not getattr(args, "json", False):
+                print(f"[hive] {res['message']}", flush=True)
+    rep = _collect_doctor(pdir)
+    if getattr(args, "json", False):
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+    else:
+        print(_fmt_doctor(rep))
+    if getattr(args, "login", False):
+        if rep["cli"] is None:
+            sys.exit(1 if not rep["ready"] else 0)
+        if not _run_login_flow(getattr(args, "timeout", 300)):
+            sys.exit(1)
+        rep = _collect_doctor(pdir)
+        if not getattr(args, "json", False):
+            print(_fmt_doctor(rep))
+    if rep["ready"]:
+        sys.exit(0)
+    sys.exit(2 if rep["cli"] else 1)
+
+def cmd_login(args: argparse.Namespace) -> None:
+    if not _run_login_flow(getattr(args, "timeout", 300)):
         sys.exit(1)
-    print(f"System RAM : {mem_gb} GiB | Recommended max_workers: {rec_pool}")
-    print(f"Git repo   : {is_git_repo(pdir)} ({pdir})")
-    print("Model Presets (Dec 2026 cost-optimized):")
-    for k, v in MODEL_PRESETS.items():
-        print(f"  - {k:<9}: Worker={v['worker_model']} | FastVerify={v['verifier_model']} | FinalAudit={v['final_verifier_model']}")
+
+def _ensure_backend() -> None:
+    """Make sure a usable, logged-in Doubao CLI exists before dispatching workers."""
+    try:
+        bin_path = find_doubao_bin()
+    except FileNotFoundError as exc:
+        print("[hive] 未检测到 Doubao CLI，尝试复用豆包桌面版自带 Node.js 自动安装…", flush=True)
+        res = bootstrap_doubao_cli(progress=lambda m: print(f"[hive] {m}", flush=True))
+        if not res["ok"]:
+            sys.exit(f"{exc}\n[hive] 自动安装失败：{res['message']}\n[hive] 可执行 `hive doctor --fix` 重试，或手动 `npm install -g {NPM_PACKAGE}` 后重跑。")
+        bin_path = res["path"]
+    st = auth_status(bin_path)
+    if st["state"] != "logged_in":
+        sys.exit("Doubao CLI 尚未登录：请先运行 `hive login`（豆包对话中可由助手执行并把二维码图片展示给你扫码），登录成功后再运行 `hive run`。")
 
 def _install_dashboard(dest: Path) -> None:
     if dest.is_symlink():
@@ -106,6 +241,8 @@ def cmd_run(args: argparse.Namespace, resume: bool = False) -> None:
     plan_path = Path(args.plan).resolve() if getattr(args, "plan", None) else hive_paths(pdir)["plan"]
     if not plan_path.exists(): sys.exit(f"Plan not found: {plan_path}")
     cmd_init(argparse.Namespace(project=str(pdir)))
+    if not getattr(args, "dry_run", False):
+        _ensure_backend()
     live = _probe_server(pdir)
     if live:
         print(f"HIVE_DASHBOARD_URL={live['url']}", flush=True)
@@ -428,10 +565,17 @@ def cmd_serve(args: argparse.Namespace) -> None:
         except OSError: pass
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Hive Mode v2 CLI for Doubao CLI")
+    ap = argparse.ArgumentParser(description="Hive Mode v2 CLI for Doubao CLI & Desktop")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in [("init", cmd_init), ("doctor", cmd_doctor)]:
-        sp = sub.add_parser(name); sp.add_argument("-p", "--project", default="."); sp.set_defaults(fn=fn)
+    sp = sub.add_parser("init"); sp.add_argument("-p", "--project", default="."); sp.set_defaults(fn=cmd_init)
+    sp = sub.add_parser("doctor"); sp.add_argument("-p", "--project", default=".")
+    sp.add_argument("--fix", action="store_true", help="CLI 缺失时复用豆包桌面版自带 Node.js 自动安装")
+    sp.add_argument("--login", action="store_true", help="未登录时直接进入扫码登录流程")
+    sp.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    sp.add_argument("--timeout", type=int, default=300, help="扫码登录等待秒数")
+    sp.set_defaults(fn=cmd_doctor)
+    sp = sub.add_parser("login"); sp.add_argument("--timeout", type=int, default=300)
+    sp.set_defaults(fn=cmd_login)
     sp = sub.add_parser("merge"); sp.add_argument("-p", "--project", default=".")
     sp.set_defaults(fn=lambda a: (lambda ok, m: (print(m), sys.exit(0 if ok else 1)))(*_do_merge(Path(a.project).resolve())))
     sp = sub.add_parser("clean"); sp.add_argument("-p", "--project", default="."); sp.add_argument("--purge", action="store_true")
