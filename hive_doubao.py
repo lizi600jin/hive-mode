@@ -4,7 +4,16 @@ import json, os, shutil, subprocess, time, tempfile, threading
 from pathlib import Path
 from typing import Any
 from hive_board import DEFAULT_TIMEOUT_SEC
-from hive_desktop import cli_runtime_exe
+from hive_desktop import cli_runtime_exe, minimal_env
+
+
+class DoubaoBinEnvError(ValueError):
+    """An explicitly configured CLI path (HIVE_DOUBAO_BIN / DOUBAO_BIN / DOUBAO_EXE) is invalid.
+
+    Distinct from FileNotFoundError ("no CLI detected"): callers must report it
+    directly and must NOT trigger an automatic npm install.
+    """
+
 
 def find_doubao_bin() -> str:
     def usable(path: Path) -> bool:
@@ -16,7 +25,9 @@ def find_doubao_bin() -> str:
             path = Path(os.path.expandvars(value)).expanduser().absolute()
             if usable(path):
                 return str(path)
-            raise FileNotFoundError(f"{key} 未指向可执行的 Doubao CLI，请检查路径")
+            raise DoubaoBinEnvError(
+                f"环境变量 {key} 指向的路径不可执行：{path}（请修正该变量，或清空它后改用自动检测/`hive doctor --fix`）"
+            )
 
     candidates: list[Path] = []
     # 1) Native runtime laid down by the official npm installer (also auto-provisioned
@@ -48,14 +59,13 @@ def find_doubao_bin() -> str:
         if usable(path):
             return str(path.absolute())
     raise FileNotFoundError(
-        "未检测到 Doubao CLI。豆包桌面版内可直接运行 `hive doctor --fix` 自动安装（复用桌面版自带 Node.js），"
-        "再用 `hive login` 扫码登录；也可手动执行 `npm install -g @bytedance/doubao-cli` 或设置 DOUBAO_BIN。"
+        "未检测到 Doubao CLI。豆包桌面版内可运行 `hive doctor --fix` 自动安装（复用桌面版自带 Node.js 安装官方 "
+        "@bytedance/doubao-cli），再用 `hive login` 扫码登录；也可手动执行 `npm install -g @bytedance/doubao-cli@2.41.1`，"
+        "或设置 HIVE_DOUBAO_BIN（兼容 DOUBAO_BIN / DOUBAO_EXE）指向 CLI 可执行文件。"
     )
 
 def _command(binary: str, args: list[str]) -> tuple[list[str] | str, dict[str, str]]:
-    env = os.environ.copy()
-    env.update(DOUBAO_CLI_NO_UPDATE_CHECK="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-    env["PATH"] = str(Path(binary).parent) + os.pathsep + env.get("PATH", "")
+    env = minimal_env(binary)
     if os.name == "nt" and Path(binary).suffix.lower() in (".cmd", ".bat"):
         # Pass each argument as a quoted variable, with delayed expansion disabled.
         refs = []

@@ -46,14 +46,14 @@ foreach ($candidate in @('py', 'python', 'python3')) {
     $pythonSource = $exe
     break
 }
-# 2) Doubao desktop bundled Python runtime (sandbox_runtime\bases\*\python\python.exe).
+# 2) Doubao desktop / standalone CLI bundled Python runtime (sandbox_runtime\bases\*\python\python.exe).
 if (-not $python) {
-    $userDataRoots = @()
+    $baseRoots = @()
     foreach ($dataRoot in (@($env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ } | Select-Object -Unique)) {
-        $userDataRoots += (Join-Path $dataRoot 'Doubao\User Data')
+        $baseRoots += (Join-Path $dataRoot 'Doubao\User Data\sandbox_runtime\bases')
+        $baseRoots += (Join-Path $dataRoot 'doubao_cli\sandbox_envs_dir\sandbox_runtime\bases')
     }
-    foreach ($ud in $userDataRoots) {
-        $bases = Join-Path $ud 'sandbox_runtime\bases'
+    foreach ($bases in $baseRoots) {
         if (-not (Test-Path -LiteralPath $bases)) { continue }
         $cands = Get-ChildItem -LiteralPath $bases -Directory -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
@@ -132,12 +132,74 @@ foreach ($root in ($roots | Select-Object -Unique)) {
     }
 }
 $BinDir = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir)).FullName
-$cliPy = Join-Path $SourceDir 'hive_cli.py'
+$cliPy = (Join-Path $SourceDir 'hive_cli.py').Replace('%', '%%')
 $cmdPath = Join-Path $BinDir 'hive.cmd'
-$cliPy = $cliPy.Replace('%', '%%')
-$cmdBody = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nchcp 65001 >nul`r`nset `"PYTHONUTF8=1`"`r`nset `"PYTHONIOENCODING=utf-8`"`r`n$python -X utf8 `"$cliPy`" %*`r`n"
+# Resolve the Python interpreter dynamically at launch time instead of pinning a volatile sandbox_runtime\bases\<hash> path.
+$cmdTemplate = @'
+@echo off
+setlocal DisableDelayedExpansion
+chcp 65001 >nul
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+set "PYEXE="
+set "PYARGS="
+call :try_py py.exe -3
+if defined PYEXE goto :run
+call :try_py python.exe
+if defined PYEXE goto :run
+call :try_py python3.exe
+if defined PYEXE goto :run
+if defined LOCALAPPDATA (
+  for %%R in ("%LOCALAPPDATA%\Doubao\User Data\sandbox_runtime\bases" "%LOCALAPPDATA%\doubao_cli\sandbox_envs_dir\sandbox_runtime\bases") do (
+    if exist "%%~R" (
+      for /f "delims=" %%D in ('dir /b /ad /o-d "%%~R" 2^>nul') do (
+        if not defined PYEXE call :try_py "%%~R\%%D\python\python.exe"
+      )
+    )
+  )
+)
+if defined APPDATA (
+  for %%R in ("%APPDATA%\Doubao\User Data\sandbox_runtime\bases") do (
+    if exist "%%~R" (
+      for /f "delims=" %%D in ('dir /b /ad /o-d "%%~R" 2^>nul') do (
+        if not defined PYEXE call :try_py "%%~R\%%D\python\python.exe"
+      )
+    )
+  )
+)
+if not defined PYEXE (
+  echo [hive] Python 3.10+ runtime not found. Re-run install.ps1 or install Doubao Desktop. 1>&2
+  exit /b 1
+)
+:run
+if defined PYARGS (
+  "%PYEXE%" %PYARGS% -X utf8 "__CLI_PY__" %*
+) else (
+  "%PYEXE%" -X utf8 "__CLI_PY__" %*
+)
+exit /b %ERRORLEVEL%
+:try_py
+set "PY_CAND=%~1"
+if "%~2"=="-3" (
+  where py.exe >nul 2>nul || exit /b 0
+  py.exe -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul
+  if errorlevel 1 exit /b 0
+  set "PYEXE=py.exe"
+  set "PYARGS=-3"
+  exit /b 0
+)
+if not exist "%PY_CAND%" (
+  where "%PY_CAND%" >nul 2>nul || exit /b 0
+)
+"%PY_CAND%" -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul
+if errorlevel 1 exit /b 0
+set "PYEXE=%PY_CAND%"
+set "PYARGS="
+exit /b 0
+'@
+$cmdBody = ($cmdTemplate -replace "`r`n", "`n").Replace('__CLI_PY__', $cliPy).Replace("`n", "`r`n")
 [IO.File]::WriteAllText($cmdPath, $cmdBody, [Text.UTF8Encoding]::new($false))
-Write-Host "[bin] $cmdPath (Python: $pythonSource)"
+Write-Host "[bin] $cmdPath (Python at install time: $pythonSource)"
 $uPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $parts = @(); if ($uPath) { $parts = $uPath -split ';' | Where-Object { $_ -ne '' } }
 if (-not ($parts | Where-Object { $_.TrimEnd('\').Equals($BinDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) })) {
