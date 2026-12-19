@@ -54,6 +54,7 @@ def _env_int(key: str, default: int, minimum: int, maximum: int = 2**31-1) -> in
 DEFAULT_MAX_WORKERS = _env_int("HIVE_MAX_WORKERS", 3, 1, 5)
 DEFAULT_MAX_REWORKS = _env_int("HIVE_MAX_REWORKS", 2, 0)
 DEFAULT_TIMEOUT_SEC = _env_int("HIVE_TIMEOUT_SEC", 600, 1)
+DEFAULT_FINAL_AUDIT_TIMEOUT_SEC = _env_int("HIVE_FINAL_AUDIT_TIMEOUT_SEC", 1200, 1)
 DEFAULT_BUDGET_CAP = 0.0
 MODEL_COST_WEIGHT: dict[str, float] = {
     "v4-1-flash": 0.01, "lite-7b": 0.01, "qwen3-8-flash": 0.05,
@@ -154,6 +155,12 @@ def effective_config(project_dir: Path, plan: dict[str, Any], preset: str | None
     if name in MODEL_PRESETS and any(cfg[k] != v for k, v in MODEL_PRESETS[name].items()):
         name = "custom"
     cfg["budget_cap"] = validate_budget(plan.get("budget_cap", defaults.get("budget_cap", DEFAULT_BUDGET_CAP)))
+    ft_raw = plan.get("final_audit_timeout_sec", defaults.get("final_audit_timeout_sec", DEFAULT_FINAL_AUDIT_TIMEOUT_SEC))
+    try:
+        ft_val = DEFAULT_FINAL_AUDIT_TIMEOUT_SEC if type(ft_raw) is bool else int(ft_raw)
+    except (TypeError, ValueError):
+        ft_val = DEFAULT_FINAL_AUDIT_TIMEOUT_SEC
+    cfg["final_audit_timeout_sec"] = ft_val if ft_val >= 1 else DEFAULT_FINAL_AUDIT_TIMEOUT_SEC
     cfg["preset"] = name
     return cfg
 

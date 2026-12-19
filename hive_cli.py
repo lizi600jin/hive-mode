@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from hive_board import (
     checked_file, project_lock, safe_worktree, validate_budget, load_control, set_worker_paused,
-    MODEL_CATALOG, MODEL_PRESETS, SKILL_DIR, append_board, enqueue_spawn,
+    MODEL_CATALOG, MODEL_PRESETS, SKILL_DIR, DEFAULT_FINAL_AUDIT_TIMEOUT_SEC, append_board, enqueue_spawn,
     ensure_git_exclude, hive_paths, is_git_repo, load_state, load_user_config, read_board, effective_config, read_object, write_json, save_state, save_user_config,
 )
 from hive_doubao import get_changed_files, get_diff_preview, DoubaoBinEnvError, find_doubao_bin, list_available_models
@@ -558,7 +558,8 @@ def validate_config(body: dict[str, Any], current: dict[str, Any]) -> dict[str, 
     bc = validate_budget(body.get("budget_cap", current.get("budget_cap", 0.0)))
     models = {m["id"]: m["efforts"] for m in list_available_models(MODEL_CATALOG)}
     base = MODEL_PRESETS.get(name, current)
-    cfg = {"preset": name, "max_workers": pool, "budget_cap": bc}
+    cfg = {"preset": name, "max_workers": pool, "budget_cap": bc,
+           "final_audit_timeout_sec": current.get("final_audit_timeout_sec", DEFAULT_FINAL_AUDIT_TIMEOUT_SEC)}
     for role, label in (("worker", "执行"), ("verifier", "验收"), ("final_verifier", "终审")):
         mk, ek = role + "_model", role + "_effort"
         model, effort = body.get(mk, base[mk]), body.get(ek, base[ek])

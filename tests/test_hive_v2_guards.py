@@ -92,6 +92,52 @@ class HiveV2GuardsTests(unittest.TestCase):
         self.assertEqual(state["est_cost"], state["budget_cap"])
         self.assertEqual(state["reserved_cost"], 0)
 
+    def test_final_audit_timeout_configurable_and_long_enough(self):
+        self.assertGreaterEqual(hive_board.DEFAULT_FINAL_AUDIT_TIMEOUT_SEC, 900)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            cfg = hive_board.effective_config(p, {})
+            self.assertEqual(cfg["final_audit_timeout_sec"], hive_board.DEFAULT_FINAL_AUDIT_TIMEOUT_SEC)
+            cfg = hive_board.effective_config(p, {"final_audit_timeout_sec": 1800})
+            self.assertEqual(cfg["final_audit_timeout_sec"], 1800)
+            for bad in (True, 0, -10, "bad"):
+                with self.subTest(value=bad):
+                    cfg = hive_board.effective_config(p, {"final_audit_timeout_sec": bad})
+                    self.assertEqual(cfg["final_audit_timeout_sec"], hive_board.DEFAULT_FINAL_AUDIT_TIMEOUT_SEC)
+
+    def test_final_audit_and_verifier_do_not_use_short_hardcoded_timeouts(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            plan = p / "plan.json"
+            hive_board.write_json(plan, {"preset": "balanced", "timeout_sec": 700, "final_audit_timeout_sec": 1500,
+                "tasks": [{"worker": "w", "id": "a", "title": "a", "instructions": "test"}]})
+            timeouts = []
+            def fake(work_dir, prompt, model, *args):
+                timeouts.append(args[3])
+                return {"elapsed": 10, "ok": True, "reply": '{"verdict":"PASS","summary":"ok"}', "session_id": None}
+            with patch.object(hive_runner, "call_doubao", side_effect=fake):
+                rc = hive_runner.run_hive_plan(p, plan, no_worktree=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(timeouts, [700, 700, 1500])
+            st = hive_board.load_state(p)
+            self.assertEqual(st["timeout_sec"], 700)
+            self.assertEqual(st["final_audit_timeout_sec"], 1500)
+            self.assertEqual(st["final_audit"], "completed")
+
+    def test_final_audit_default_timeout_not_240(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / ".hive" / "logs").mkdir(parents=True, exist_ok=True)
+            seen = []
+            def fake(work_dir, prompt, model, *args):
+                seen.append(args[3])
+                return {"ok": True, "reply": "PASS", "elapsed": 1, "session_id": None}
+            state = {"tasks": {"T1": {"id": "T1", "worker": "@w", "status": "done", "summary": "ok", "diff_preview": ""}}, "use_worktree": False}
+            ok = hive_runner.run_final_integration_audit(p, "goal", state, "person-kimi-k3-1-pro-261111", "high", False, call=fake)
+            self.assertTrue(ok)
+            self.assertEqual(seen, [hive_runner.DEFAULT_FINAL_AUDIT_TIMEOUT_SEC])
+            self.assertNotEqual(seen[0], 240)
+
     def test_budget_applies_to_verifier_and_final(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)

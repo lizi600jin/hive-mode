@@ -8,7 +8,7 @@ from typing import Any
 from hive_board import (
     load_control, project_lock, safe_worktree,
     estimate_call_cost,
-    DEFAULT_MAX_REWORKS, DEFAULT_TIMEOUT_SEC,
+    DEFAULT_MAX_REWORKS, DEFAULT_TIMEOUT_SEC, DEFAULT_FINAL_AUDIT_TIMEOUT_SEC,
     append_board, build_board_context, check_path_violations, drain_spawns,
     hive_paths, is_git_repo, load_state, effective_config, now_iso, read_board, save_state,
 )
@@ -140,7 +140,7 @@ def run_verifier(project_dir: Path, goal: str, task: dict[str, Any], work_dir: P
         f'严格输出JSON: {{"verdict":"PASS"或"FAIL","summary":"一句话结论","issues":["问题1"]}}'
     )
     logf = hive_paths(project_dir)["logs"] / f"verifier_{_file_slug(tid)}_{int(time.time())}.log"
-    res = call(work_dir, prompt, v_model, v_effort, "ask_risky", None, min(timeout_sec, 300), logf)
+    res = call(work_dir, prompt, v_model, v_effort, "ask_risky", None, timeout_sec, logf)
     reply = res["reply"]
     ok, summary = False, reply
     try:
@@ -154,7 +154,8 @@ def run_verifier(project_dir: Path, goal: str, task: dict[str, Any], work_dir: P
         ok = False
     return ok and res["ok"], summary.strip() or reply
 
-def run_final_integration_audit(project_dir: Path, goal: str, state: dict, f_model: str, f_effort: str, dry_run: bool, *, call=call_doubao) -> bool:
+def run_final_integration_audit(project_dir: Path, goal: str, state: dict, f_model: str, f_effort: str, dry_run: bool, *,
+                                timeout_sec: int = DEFAULT_FINAL_AUDIT_TIMEOUT_SEC, call=call_doubao) -> bool:
     tasks = state.get("tasks", {})
     done_tasks = [t for t in tasks.values() if t.get("status") == "done"]
     if not done_tasks:
@@ -185,7 +186,7 @@ def run_final_integration_audit(project_dir: Path, goal: str, state: dict, f_mod
         f"请审查：1) 各模块接口/数据契约是否一致；2) 合并分支是否存在明显冲突或遗漏；3) 给出简明中文终审结论与合并前注意事项。"
     )
     logf = hive_paths(project_dir)["logs"] / f"final_audit_{int(time.time())}.log"
-    res = call(project_dir, prompt, f_model, f_effort, "ask_risky", None, 240, logf)
+    res = call(project_dir, prompt, f_model, f_effort, "ask_risky", None, timeout_sec, logf)
     event = "final_audit" if res["ok"] else "alert"
     title = "跨模块终审" if res["ok"] else "终审调用失败"
     append_board(project_dir, "@verifier", event, f"{title}（{f_model}）：{res['reply'][:1200]}", ["@coordinator", "@all"])
@@ -219,7 +220,7 @@ def wake_member_for_mention(project_dir: Path, state: dict, lock: threading.Lock
         logf = hive_paths(project_dir)["logs"] / f"wake_{_file_slug(target.lstrip('@'))}_seq{post.get('seq')}.log"
         try:
             res = _budgeted_call(state, lock, t, work_dir, prompt, t["model"], t.get("effort") or "high",
-                                 "always_allow", t["session_id"], 240, logf)
+                                 "always_allow", t["session_id"], int(state.get("timeout_sec", DEFAULT_TIMEOUT_SEC)), logf)
             reply = res["reply"][:1000]
             with lock:
                 if res.get("session_id"):
@@ -249,6 +250,7 @@ def run_hive_plan(project_dir: Path, plan_path: Path, preset_name: str | None = 
     pool_size = max_workers or cfg["max_workers"]
     max_rw = int(plan.get("max_reworks", DEFAULT_MAX_REWORKS))
     timeout_sec = int(plan.get("timeout_sec", DEFAULT_TIMEOUT_SEC))
+    final_timeout_sec = max(timeout_sec, int(cfg.get("final_audit_timeout_sec", DEFAULT_FINAL_AUDIT_TIMEOUT_SEC)))
     use_git = not dry_run and not no_worktree and is_git_repo(project_dir)
 
     state = load_state(project_dir)
@@ -259,7 +261,8 @@ def run_hive_plan(project_dir: Path, plan_path: Path, preset_name: str | None = 
                   "worker_effort": w_eff, "verifier_effort": v_eff, "final_verifier_effort": fv_eff,
                   "started_at": state.get("started_at") if resume_mode else now_iso(),
                   "worker_model": w_model, "verifier_model": v_model, "final_verifier_model": fv_model,
-                  "max_workers": pool_size, "use_worktree": use_git, "budget_cap": float(cfg.get("budget_cap", 0.0) or 0.0), "est_cost": float(state.get("est_cost", 0.0)) if resume_mode else 0.0, "total_calls": int(state.get("total_calls", 0)) if resume_mode else 0, "budget_exceeded": False})
+                  "max_workers": pool_size, "use_worktree": use_git, "timeout_sec": timeout_sec, "final_audit_timeout_sec": final_timeout_sec,
+                  "budget_cap": float(cfg.get("budget_cap", 0.0) or 0.0), "est_cost": float(state.get("est_cost", 0.0)) if resume_mode else 0.0, "total_calls": int(state.get("total_calls", 0)) if resume_mode else 0, "budget_exceeded": False})
     state.update(dry_run=dry_run, reserved_cost=0.0, members={}, final_audit="pending")
     state.pop("finished_at", None)
     members = state["members"]
@@ -523,7 +526,9 @@ def _schedule_loop(project_dir: Path, goal: str, state: dict, task_map: dict, me
             members["@verifier"].update(status="verifying", model=fv_model)
             save_state(project_dir, state)
         try:
+            audit_timeout = int(state.get("final_audit_timeout_sec", max(timeout_sec, DEFAULT_FINAL_AUDIT_TIMEOUT_SEC)))
             audit_ok = run_final_integration_audit(project_dir, goal, state, fv_model, fv_eff, dry_run,
+                                                  timeout_sec=audit_timeout,
                                                   call=functools.partial(_budgeted_call, state, lock, None))
             state["final_audit"] = "completed" if audit_ok else "failed"
         except BudgetStop:

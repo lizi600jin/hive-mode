@@ -53,6 +53,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 - **命令路径**。macOS / Linux 请把 `~/.local/bin` 加入 PATH，也可以安装时设置 `HIVE_BIN_DIR`。Windows 支持 `-BinDir`。找不到豆包时，将 `DOUBAO_BIN` / `DOUBAO_EXE` 或 `HIVE_DOUBAO_BIN` 设为 CLI 可执行文件的完整路径，确保启动豆包的进程也能读到该变量。
 - **工作区路径**。脚本会检查当前用户的桌面版配置和独立 CLI 工作区。非标准目录可以在安装前将 `HIVE_SKILL_DIR` 指向实际的 `.user_skills` 目录。Linux 支持 `XDG_DATA_HOME`。
 - **模型分工**。看板保存到 `.hive/config.json` 并同步已有的 `.hive/plan.json`，下次运行生效。勾选全局默认后才会写入 `~/.hive-mode/config.json`。命令行显式预设和计划中的配置优先于默认值。模型列表读取失败时展示内置目录，可用性与价格以实际账号为准。
+- **超时设置**。Worker、单任务验收与 @mention 唤醒共用 `timeout_sec`（默认 600 秒，可用环境变量 `HIVE_TIMEOUT_SEC` 配置）；跨模块终审使用独立的 `final_audit_timeout_sec`（默认 1200 秒，环境变量 `HIVE_FINAL_AUDIT_TIMEOUT_SEC`，且不会短于 `timeout_sec`），可在 `.hive/plan.json` 或 `.hive/config.json` 中覆盖，避免长上下文终审被短超时误判为失败。
 
 ### 运行你的第一个蜂巢任务
 在任意项目目录打开 Doubao CLI（或豆包桌面版），直接输入：
