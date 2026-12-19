@@ -307,67 +307,93 @@ def auth_status(binary: str, timeout: float = 30.0) -> dict[str, Any]:
 def login_with_qr(binary: str, timeout_sec: int = 300,
                   on_qr: Callable[[str], None] | None = None,
                   on_line: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """Run `doubao login --qr=png`, reporting QR_IMAGE=<path> as soon as it appears, and wait for the scan."""
-    try:
-        proc = subprocess.Popen([binary, "login", "--qr=png"], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                encoding="utf-8", errors="replace", env=cli_env(binary), **_popup_kwargs())
-    except OSError as exc:
-        return {"ok": False, "state": "error", "message": str(exc), "qr": None}
-    lines: "queue.Queue[str | None]" = queue.Queue()
+    """Run `doubao login --qr=png`, reporting QR_IMAGE=<path> as soon as it appears, and wait for the scan.
 
-    def _pump() -> None:
-        try:
-            assert proc.stdout is not None
-            for ln in proc.stdout:
-                lines.put(ln.rstrip("\r\n"))
-        except (OSError, ValueError):
-            pass
-        finally:
-            lines.put(None)
+    Doubao login QR codes expire quickly; when the CLI reports an expired/unavailable QR
+    we transparently request a fresh one until the overall timeout is reached, calling
+    ``on_qr`` again with the new image path each time.
+    """
+    def emit(msg: str) -> None:
+        if on_line and msg:
+            on_line(msg)
 
-    threading.Thread(target=_pump, daemon=True).start()
     deadline = time.monotonic() + max(5, int(timeout_sec))
-    qr: str | None = None
-    tail: list[str] = []
-    timed_out = False
-    try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                break
+    last_qr: str | None = None
+    last_message = ""
+    attempt = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"ok": False, "state": "timeout", "message": last_message or f"等待扫码超时（{timeout_sec} 秒）", "qr": last_qr}
+        attempt += 1
+        try:
+            proc = subprocess.Popen([binary, "login", "--qr=png"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    encoding="utf-8", errors="replace", env=cli_env(binary), **_popup_kwargs())
+        except OSError as exc:
+            return {"ok": False, "state": "error", "message": str(exc), "qr": last_qr}
+        lines: "queue.Queue[str | None]" = queue.Queue()
+
+        def _pump(p: "subprocess.Popen[str]" = proc, q: "queue.Queue[str | None]" = lines) -> None:
             try:
-                line = lines.get(timeout=min(0.5, remaining))
-            except queue.Empty:
-                if proc.poll() is not None:
+                assert p.stdout is not None
+                for ln in p.stdout:
+                    q.put(ln.rstrip("\r\n"))
+            except (OSError, ValueError):
+                pass
+            finally:
+                q.put(None)
+
+        threading.Thread(target=_pump, daemon=True).start()
+        tail: list[str] = []
+        expired = False
+        interrupted = False
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     break
-                continue
-            if line is None:
-                break
-            tail.append(line)
-            if line.startswith("QR_IMAGE="):
-                qr = line.split("=", 1)[1].strip()
-                if on_qr:
-                    on_qr(qr)
-            elif line.strip():
-                if on_line:
-                    on_line(line.strip())
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.SubprocessError:
-                proc.kill()
-    if timed_out:
-        return {"ok": False, "state": "timeout", "message": f"等待扫码超时（{timeout_sec} 秒）", "qr": qr}
-    if proc.returncode == 0:
-        return {"ok": True, "state": "logged_in", "message": "扫码登录成功", "qr": qr}
-    detail = next((ln for ln in reversed(tail) if ln.strip()), "")
-    return {"ok": False, "state": "failed", "message": detail or f"login 退出码 {proc.returncode}", "qr": qr}
+                try:
+                    line = lines.get(timeout=min(0.5, remaining))
+                except queue.Empty:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                if line is None:
+                    break
+                tail.append(line)
+                if line.startswith("QR_IMAGE="):
+                    last_qr = line.split("=", 1)[1].strip()
+                    if on_qr:
+                        on_qr(last_qr)
+                elif line.strip():
+                    if any(k in line for k in ("已过期", "expired", "auth_unavailable", "无法连接登录服务")):
+                        expired = True
+                    emit(line.strip())
+        except KeyboardInterrupt:
+            interrupted = True
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.SubprocessError:
+                    proc.kill()
+        if interrupted:
+            return {"ok": False, "state": "cancelled", "message": "已取消登录", "qr": last_qr}
+        if proc.returncode == 0 and time.monotonic() < deadline:
+            return {"ok": True, "state": "logged_in", "message": "扫码登录成功", "qr": last_qr}
+        if time.monotonic() >= deadline:
+            return {"ok": False, "state": "timeout", "message": last_message or f"等待扫码超时（{timeout_sec} 秒）", "qr": last_qr}
+        last_message = next((ln for ln in reversed(tail) if ln.strip()), "") or f"login 退出码 {proc.returncode}"
+        if expired:
+            # Rotate the QR code automatically and keep waiting.
+            emit(f"[hive] 二维码已失效，正在刷新二维码（第 {attempt + 1} 次）…")
+            time.sleep(1.0)
+            continue
+        # Unknown failure (e.g. transient network hiccup): one short backoff, then retry until timeout.
+        emit(f"[hive] 登录未完成：{last_message}；2 秒后重试…")
+        time.sleep(2.0)
 
 
 def _write_state(obj: dict[str, Any]) -> None:
