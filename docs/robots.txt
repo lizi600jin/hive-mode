@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://lizi600jin.github.io/hive-mode/sitemap.xml
