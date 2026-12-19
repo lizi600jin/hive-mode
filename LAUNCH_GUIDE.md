@@ -1,4 +1,4 @@
-# Hive Mode v2.0.0 开源发布与增长执行手册
+# Hive Mode v2.1.0 开源发布与增长执行手册
 
 ## 1. GitHub 仓库元数据（复制即用）
 
@@ -16,12 +16,12 @@
 
 ### A. Linux.do（资源荟萃 / 开发调优）
 
-**标题**：`[开源] 给豆包 CLI / 桌面版写了个零依赖多 Agent 蜂群插件 Hive Mode v2.0：大肥鱼/千问/Kimi/GLM 并行写代码，85%+ 轮次仅 0.01x 积分，带看板和冲突预检`
+**标题**：`[开源] 给豆包 CLI / 桌面版写了个零依赖多 Agent 蜂群插件 Hive Mode v2.1：大肥鱼/千问/Kimi/GLM 并行写代码，85%+ 轮次仅 0.01x 积分，带看板和冲突预检`
 
 **正文**：
 用豆包 CLI / 豆包桌面版写跨模块需求时，单 Agent 串行慢且上下文容易爆，全开旗舰模型又烧积分；常见多 Agent 方案要么强依赖 tmux（Windows 劝退），要么要装 Node/Docker/数据库。
 
-于是用 **纯 Python 标准库（0 第三方依赖）** 写了 `/swarm` 多智能体编排插件 **Hive Mode v2.0**（MIT 开源，Win/macOS/Linux 原生可用）：
+于是用 **纯 Python 标准库（0 第三方依赖）** 写了 `/swarm` 多智能体编排插件 **Hive Mode v2.1**（MIT 开源，Win/macOS/Linux 原生可用）：
 - **0.01x 主力 + 旗舰终审**：85%+ 并行编码与初审走 `DeepSeek V4.1 Flash (0.01x)`，疑难返工与跨模块终审交给 `Kimi K3.1 Pro (0.95x)`，内置 **积分熔断护栏 `budget_cap`** 防烧分。
 - **Git Worktree 隔离 + `git merge-tree` 冲突雷达**：独立分支干活，`.hive/board.jsonl` 共享黑板 + `@mention` 唤醒，合并前自动跨分支冲突预检，非破坏性清理。
 - **Mission Control v2 看板**：`hive serve -p . --daemon --open` 单文件即开，深浅双主题，支持 **🎀 Q 版娘化（大肥鱼/嘎啦嘛/千问大小姐/月之暗面/豆包）↔ ⚡ 官方 Logo** 一键切肤与自定义外号。
@@ -35,10 +35,10 @@ GitHub：https://github.com/lizi600jin/hive-mode （欢迎试用、提 Issue 或
 
 ### B. V2EX（/go/create 分享创造）
 
-**标题**：`开源了一个面向豆包 CLI / 桌面版的零依赖多 Agent 编排插件 Hive Mode v2.0（纯 Python 标准库、Git Worktree 隔离、0.01x 成本分层）`
+**标题**：`开源了一个面向豆包 CLI / 桌面版的零依赖多 Agent 编排插件 Hive Mode v2.1（纯 Python 标准库、Git Worktree 隔离、0.01x 成本分层）`
 
 **正文**：
-日常做跨模块重构时，单 Agent 串行太慢，而不少开源 Agent Teams 方案依赖 tmux 或较重的 Node/Docker 运行时。**Hive Mode v2.0** 的核心取舍：
+日常做跨模块重构时，单 Agent 串行太慢，而不少开源 Agent Teams 方案依赖 tmux 或较重的 Node/Docker 运行时。**Hive Mode v2.1** 的核心取舍：
 1. **零第三方依赖**：纯 Python 3.10+ 标准库实现，Windows 无系统 Python 时可自动复用豆包桌面版内置运行时。
 2. **成本与质量解耦**：默认 `balanced` 档位用 `0.01x` DeepSeek V4.1 Flash 并行编码与初审，跨模块终审调度 `0.95x` Kimi K3.1 Pro，内置 `budget_cap` 护栏与独立终审超时 `final_audit_timeout_sec`（默认 1200s）。
 3. **工程安全边界**：Worker 强隔离在独立 Git Worktree，合并前做 `git merge-tree` 预检；无遥测、看板默认仅监听 `127.0.0.1`；自动补齐 CLI 时使用最小环境变量白名单剥离本地 Token。

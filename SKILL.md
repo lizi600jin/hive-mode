@@ -34,6 +34,9 @@ description: "完全对标 Google Antigravity /swarm（蜂巢模式 v2，跨平�
 1. **极速初始化并拆单（严禁主豆包自己重度调研！）**：
    - **第 1 条命令**立刻运行 `hive init -p .`（非 Git 仓库自动降级为路径隔离；**严禁**去翻读 `hive_cli.py` 等插件源码）。
    - 主豆包最多只做 **2–3 次轻量目录扫描**，然后立刻把调研、分析、编码、测试全部拆成并行子任务写入 `.hive/plan.json`（用户未指定时省略 `preset` 和 `max_workers`，沿用项目或全局配置），把重活交给 `0.01x` 的并发 Workers。
+   - **轻量分步（独立选项，默认关闭）**。用户指定“轻量分步”“细化分工省积分”时，在计划顶层写入 `"light_steps": true`。已有项目或全局配置启用时也按此模式规划。先看项目 `.hive/config.json`，无项目配置时看 `~/.hive-mode/config.json`。沿用用户的模型预设、并发和核验设置。
+   - 轻量分步开启时，把互不依赖、文件互不重叠的工作分成独立任务。对需要共用文件的复杂任务，在 `instructions` 中只写共同约束，用 `steps` 列出有自然边界的短步骤，例如 `["实现空值处理并自测", "补充空值和正常输入的回归测试"]`。通常 2–4 步即可。每步只给必要路径、目标和可核对的结果。需要传给后一步的信息写在上一步简报中。简单任务无需拆分。不要额外调用模型做拆分，不要假设平台有固定免单门槛。动态任务也可用多次 `--step` 传入步骤。
+   - 多线交叉核验独立配置。只有用户确认后才在计划中写入 `"cross_verify": true`、`"cross_verify_ack": true` 并指定 2–4 条工作流。轻量分步本身不启用多线核验。
 2. **跨平台后台拉起看板并第一时间露出 URL（硬性规则！）**：
    - 运行 `hive serve -p . --daemon --open`（Linux / macOS / Windows 通用，自动避开已占用端口并写入 `.hive/server.json`，无需 `nohup`）。
    - **重要**：若你接下来要调用阻塞式的 `hive run -p .`，**必须先在给用户的消息里把控制台 URL（`HIVE_DASHBOARD_URL`）和中文任务分工表发出来**，或者先输出提示再执行，严禁静默阻塞导致用户看不到网址！
@@ -42,4 +45,4 @@ description: "完全对标 Google Antigravity /swarm（蜂巢模式 v2，跨平�
    - 桌面版补充说明：插件已内置桌面版适配层（`hive doctor` 可查看桌面版版本、技能目录、桌面内置 Python/Node 运行时、Doubao CLI 与登录状态），模型派发实际由插件自动补齐的官方 Doubao CLI 完成；桌面版账号与 CLI 登录相互独立，只需扫码一次。
    - 引擎自动完成：Worktree 隔离 → 并发派发命名 Workers → 路由 Worker 间 `@mention` 实时唤醒 → 吸纳动态 `hive spawn` → 独立 `@verifier` 验收与返工 → `Kimi K3.1 Pro` 跨模块终审。
 4. **汇报并一键收尾**：
-   - 读取 `.hive/state.json` 和 `.hive/board.jsonl` 最后的 `final_audit` 与 `summary`，清晰汇报各模块成果、返工记录与终审结论。用户确认后执行 `hive merge -p . && hive clean -p .`。
+   - 读取 `.hive/state.json` 和 `.hive/board.jsonl` 最后的 `final_audit` 与 `summary`，清晰汇报各模块成果、返工记录与终审结论。仅在真实运行全部完成、`final_audit_verdict` 为 `PASS` 且已启用的交叉核验通过后，征得用户确认再执行 `hive merge -p . && hive clean -p .`。失败或审核记录缺失时先报告原因。

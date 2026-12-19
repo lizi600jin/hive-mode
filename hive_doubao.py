@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, os, shutil, subprocess, time, tempfile, threading
 from pathlib import Path
 from typing import Any
-from hive_board import DEFAULT_TIMEOUT_SEC, checked_file
+from hive_board import DEFAULT_TIMEOUT_SEC, checked_file, estimate_call_cost, model_multiplier
 from hive_desktop import cli_runtime_exe, minimal_env
 
 
@@ -272,5 +272,10 @@ def list_available_models(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         out = list(found.values()) or [dict(m, fallback=True) for m in catalog]
+        for item in out:
+            mid = item.get("id", "")
+            item["mult_num"] = model_multiplier(mid)
+            item["est_credits"] = estimate_call_cost(mid, 30.0)
+            item["est_credits_typical"] = estimate_call_cost(mid, 120.0)
         _MODEL_CACHE = (time.monotonic() + (300 if found else 15), out)
         return out

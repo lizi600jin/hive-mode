@@ -56,17 +56,30 @@ DEFAULT_MAX_REWORKS = _env_int("HIVE_MAX_REWORKS", 2, 0)
 DEFAULT_TIMEOUT_SEC = _env_int("HIVE_TIMEOUT_SEC", 600, 1)
 DEFAULT_FINAL_AUDIT_TIMEOUT_SEC = _env_int("HIVE_FINAL_AUDIT_TIMEOUT_SEC", 1200, 1)
 DEFAULT_BUDGET_CAP = 0.0
+DEFAULT_LANE_COUNT = 2
 MODEL_COST_WEIGHT: dict[str, float] = {
     "v4-1-flash": 0.01, "lite-7b": 0.01, "qwen3-8-flash": 0.05,
     "flash": 0.08, "qwen4-max": 0.47, "glm-5-4": 0.80,
     "kimi-k3-1-pro-highspeed": 1.44, "kimi-k3-1-pro": 0.95,
 }
+def model_multiplier(model_id: str) -> float:
+    m = (model_id or "").lower()
+    return next((v for k, v in MODEL_COST_WEIGHT.items() if k in m), 0.25)
+
+def estimate_call_quota(model_id: str, elapsed_sec: float = 0.0) -> dict[str, Any]:
+    """Return an explainable per-call quota estimate (multiplier × time factor)."""
+    elapsed = float(elapsed_sec) if elapsed_sec else 15.0
+    w = model_multiplier(model_id)
+    factor = max(0.35, min(4.0, elapsed / 30.0))
+    return {"credits": round(w * factor * 0.12, 4), "multiplier": w,
+            "time_factor": round(factor, 4), "elapsed_sec": elapsed,
+            "formula": "模型倍率 × clamp(耗时秒/30, 0.35, 4) × 0.12"}
 
 def estimate_call_cost(model_id: str, elapsed_sec: float = 0.0) -> float:
-    m = (model_id or "").lower()
-    w = next((v for k, v in MODEL_COST_WEIGHT.items() if k in m), 0.25)
-    return round(w * max(0.35, min(4.0, (elapsed_sec or 15.0) / 30.0)) * 0.12, 4)
+    return estimate_call_quota(model_id, elapsed_sec)["credits"]
+
 _LOCK = threading.Lock()
+_SPAWN_LOCK = threading.Lock()
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
@@ -127,6 +140,42 @@ def validate_budget(value: Any) -> float:
         raise ValueError("预算上限必须为 0 到 10000 的有限数字，最多四位小数，0 表示不限")
     return float(value)
 
+def validate_charge(value: Any) -> float:
+    if (type(value) not in (int, float) or not 0 <= value <= 1_000_000_000
+            or not math.isfinite(value) or round(value, 4) != value):
+        raise ValueError("实扣积分必须为非负数字，最多四位小数，上限为 10 亿")
+    return float(value)
+
+
+def refresh_billing(state: dict[str, Any]) -> None:
+    """Rebuild confirmed totals from bills only. Older credits_used was an estimate."""
+    entries = state.setdefault("billing_entries", [])
+    tasks = state.get("tasks", {})
+    for key in list(state):
+        if key.startswith(("free_quota", "quota_low_", "quota_exhausted_")) or key == "paid_credits_used":
+            del state[key]
+    state.update(credits_used=0.0, credits_by_model={}, billed_calls=0)
+    for task in tasks.values():
+        task.update(credits_used=0.0, billed_calls=0, pending_calls=0)
+    guard = state.get("est_cost", 0.0)
+    for entry in entries:
+        task = tasks.get(entry.get("task_id"))
+        amount = entry["charged"]
+        if amount is None:
+            if task is not None:
+                task["pending_calls"] += 1
+            continue
+        state["billed_calls"] += 1
+        state["credits_used"] = round(state["credits_used"] + amount, 4)
+        model = entry["model"]
+        totals = state["credits_by_model"]
+        totals[model] = round(totals.get(model, 0.0) + amount, 4)
+        if task is not None:
+            task["credits_used"] = round(task["credits_used"] + amount, 4)
+            task["billed_calls"] += 1
+        guard += amount - entry["estimate"]
+    state["budget_used"] = max(0.0, round(guard, 4))
+
 
 def effective_config(project_dir: Path, plan: dict[str, Any], preset: str | None = None) -> dict[str, Any]:
     user = load_user_config()
@@ -161,6 +210,21 @@ def effective_config(project_dir: Path, plan: dict[str, Any], preset: str | None
     except (TypeError, ValueError):
         ft_val = DEFAULT_FINAL_AUDIT_TIMEOUT_SEC
     cfg["final_audit_timeout_sec"] = ft_val if ft_val >= 1 else DEFAULT_FINAL_AUDIT_TIMEOUT_SEC
+    cfg["light_steps"] = plan.get("light_steps", defaults.get("light_steps", False))
+    if type(cfg["light_steps"]) is not bool:
+        raise ValueError("轻量分步开关必须为布尔值")
+    cv_raw = plan.get("cross_verify")
+    if not isinstance(cv_raw, bool):
+        cv_raw = defaults.get("cross_verify")
+    if not isinstance(cv_raw, bool):
+        env_cv = os.environ.get("HIVE_CROSS_VERIFY", "").strip().lower()
+        cv_raw = env_cv in ("1", "true", "yes", "on")
+    cfg["cross_verify"] = bool(cv_raw)
+    # Keep unconfirmed plans editable in the dashboard, but never dispatch them.
+    source = plan if type(plan.get("cross_verify")) is bool else defaults
+    cfg["cross_verify_ack"] = cfg["cross_verify"] and plan.get("cross_verify_ack", source.get("cross_verify_ack")) is True
+    lc_raw = plan.get("lane_count", defaults.get("lane_count", DEFAULT_LANE_COUNT))
+    cfg["lane_count"] = (lc_raw if type(lc_raw) is int and 2 <= lc_raw <= 4 else DEFAULT_LANE_COUNT) if cfg["cross_verify"] else 1
     cfg["preset"] = name
     return cfg
 
@@ -284,27 +348,32 @@ def read_board(project_dir: Path, limit: int | None = None) -> list[dict[str, An
 def enqueue_spawn(project_dir: Path, task_obj: dict[str, Any]) -> None:
     p = hive_paths(project_dir)["spawns"]
     p.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK:
-        with checked_file(p).open("a+", encoding="utf-8") as f:
-            with _file_lock(f):
-                f.seek(0, os.SEEK_END)
-                f.write(json.dumps(task_obj, ensure_ascii=False) + "\n")
-                f.flush()
+    with _SPAWN_LOCK, checked_file(p).open("a+", encoding="utf-8") as f, _file_lock(f):
+        f.seek(0, os.SEEK_END)
+        f.write(json.dumps(task_obj, ensure_ascii=False) + "\n")
+        f.flush()
+
+
+@contextmanager
+def pending_spawns(project_dir: Path) -> Iterator[list[dict[str, Any]]]:
+    """Acknowledge the batch only after its consumer has persisted the tasks."""
+    p = hive_paths(project_dir)["spawns"]
+    if not p.exists():
+        yield []
+        return
+    with _SPAWN_LOCK, checked_file(p).open("r+", encoding="utf-8") as f, _file_lock(f):
+        f.seek(0)  # Windows file locking moves the cursor beyond EOF.
+        items = [json.loads(line) for line in f if line.strip()]
+        yield items
+        if items:
+            f.seek(0)
+            f.truncate()
+
 
 def drain_spawns(project_dir: Path) -> list[dict[str, Any]]:
-    p = hive_paths(project_dir)["spawns"]
-    if not p.exists(): return []
-    items = []
-    with _LOCK:
-        with checked_file(p).open("r+", encoding="utf-8") as f:
-            with _file_lock(f):
-                f.seek(0)
-                for line in f:
-                    if line.strip():
-                        try: items.append(json.loads(line))
-                        except json.JSONDecodeError: pass
-                f.seek(0); f.truncate()
-    return items
+    with pending_spawns(project_dir) as items:
+        return items
+
 
 def save_state(project_dir: Path, state: dict[str, Any]) -> None:
     paths = hive_paths(project_dir)

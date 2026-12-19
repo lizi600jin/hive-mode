@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -271,29 +270,28 @@ class LoginWithQrTests(unittest.TestCase):
     def test_rc0_without_verified_login_is_not_success(self):
         (self.tmp / "scenario.txt").write_text("rc0_not_logged_in")
         qrs: list[str] = []
-        res = hive_desktop.login_with_qr("doubao", timeout_sec=30, on_qr=qrs.append)
+        # Exercise the three fast failures branch independently of process startup time.
+        with mock.patch.object(hive_desktop.time, "monotonic", side_effect=(i / 100 for i in range(3100))):
+            res = hive_desktop.login_with_qr("doubao", timeout_sec=30, on_qr=qrs.append)
         self.assertFalse(res["ok"])
         self.assertEqual(res["state"], "failed")
         self.assertEqual(qrs, [])
 
     def test_qr_outside_tempdir_is_rejected(self):
         (self.tmp / "scenario.txt").write_text("invalid_qr")
-        # Use a temp subdir as the mocked system temp dir so non-root runs can test an outside path cleanly.
-        fake_tmp = self.tmp / "sys_tmp"
-        fake_tmp.mkdir(parents=True, exist_ok=True)
-        bad = self.tmp / "hive-evil-qr-test.png"
+        # Isolate the allowed directory without writing to / or a shared filename.
+        allowed = self.tmp / "allowed"
+        allowed.mkdir()
+        bad = self.tmp / "outside.png"
         bad.write_bytes(b"\x89PNG fake")
         (self.tmp / "bad_qr.txt").write_text(str(bad))
         qrs: list[str] = []
         lines: list[str] = []
-        try:
-            with unittest.mock.patch.object(hive_desktop.tempfile, "gettempdir", return_value=str(fake_tmp)):
-                res = hive_desktop.login_with_qr("doubao", timeout_sec=30, on_qr=qrs.append, on_line=lines.append)
-            self.assertFalse(res["ok"])
-            self.assertEqual(qrs, [])
-            self.assertTrue(bad.exists(), "paths outside the temp directory must never be deleted")
-        finally:
-            bad.unlink(missing_ok=True)
+        with mock.patch.object(hive_desktop.tempfile, "gettempdir", return_value=str(allowed)):
+            res = hive_desktop.login_with_qr("doubao", timeout_sec=30, on_qr=qrs.append, on_line=lines.append)
+        self.assertFalse(res["ok"])
+        self.assertEqual(qrs, [])
+        self.assertTrue(bad.exists(), "paths outside the temp directory must never be deleted")
 
     def test_callback_exceptions_are_isolated(self):
         (self.tmp / "scenario.txt").write_text("expired_then_ok")

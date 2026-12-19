@@ -19,7 +19,7 @@
 <meta name="twitter:description" content="Zero-dependency /swarm multi-agent plugin for Doubao CLI & Desktop.">
 <meta name="twitter:image" content="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/doubao.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Hive Mode 豆包蜂巢模式","alternateName":["doubao-hive-mode","Hive Mode for Doubao CLI","Hive Mode"],"applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Windows","softwareVersion":"2.0.0","license":"https://opensource.org/licenses/MIT","url":"https://lizi600jin.github.io/hive-mode/","codeRepository":"https://github.com/lizi600jin/hive-mode","downloadUrl":"https://github.com/lizi600jin/hive-mode/releases/tag/v2.0.0","description":"Zero-dependency /swarm multi-agent plugin for Doubao CLI & Desktop with 0.01x DeepSeek V4.1 Flash workers, Kimi K3.1 Pro audit, Git Worktree isolation, and Mission Control v2 dashboard.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Hive Mode 豆包蜂巢模式","alternateName":["doubao-hive-mode","Hive Mode for Doubao CLI","Hive Mode"],"applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Windows","softwareVersion":"2.1.0","license":"https://opensource.org/licenses/MIT","url":"https://lizi600jin.github.io/hive-mode/","codeRepository":"https://github.com/lizi600jin/hive-mode","downloadUrl":"https://github.com/lizi600jin/hive-mode/releases/tag/v2.1.0","description":"Zero-dependency /swarm multi-agent plugin for Doubao CLI & Desktop with 0.01x DeepSeek V4.1 Flash workers, Kimi K3.1 Pro audit, Git Worktree isolation, and Mission Control v2 dashboard.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 </script>
 <style>
 :root{--bg:#0b0d12;--card:#141822;--bd:#242b3d;--tx:#e8edf7;--mut:#9aa5bd;--ac:#f59e0b;--ac2:#38bdf8}
@@ -66,13 +66,13 @@ footer{margin-top:48px;padding-top:20px;border-top:1px solid var(--bd);color:var
   </div>
 </nav>
 <header class="hero">
-  <div class="badge">v2.0.0 · MIT 开源 · 零依赖 Python 3.10+ 标准库</div>
+  <div class="badge">v2.1.0 · MIT 开源 · 零依赖 Python 3.10+ 标准库</div>
   <h1>Hive Mode 豆包蜂巢模式<br>豆包 CLI &amp; Desktop 多 Agent /swarm 插件</h1>
   <p class="sub">专为 <strong>Doubao CLI</strong> 与 <strong>Doubao Desktop</strong> 打造的本地多 Agent 蜂群协作引擎（<code>doubao-hive-mode</code>）：0.01x 极速模型并行开发，Git Worktree 自动隔离防冲突，Kimi K3.1 Pro 严苛终审，自带 Mission Control v2 实时战报看板。</p>
   <div class="cta">
     <a class="btn pri" href="#install">⚡ 30 秒一键安装</a>
     <a class="btn" href="https://github.com/lizi600jin/hive-mode" target="_blank" rel="noopener">⭐ 访问 GitHub 仓库</a>
-    <a class="btn" href="https://github.com/lizi600jin/hive-mode/releases/tag/v2.0.0" target="_blank" rel="noopener">📦 下载 v2.0.0</a>
+    <a class="btn" href="https://github.com/lizi600jin/hive-mode/releases/tag/v2.1.0" target="_blank" rel="noopener">📦 下载 v2.1.0</a>
   </div>
 </header>
 <section aria-label="蜂群角色阵容">
@@ -88,7 +88,7 @@ footer{margin-top:48px;padding-top:20px;border-top:1px solid var(--bd);color:var
 <section id="features">
   <h2>核心特性</h2>
   <div class="grid">
-    <div class="card"><h3>⚡ 0.01x 成本混合路由</h3><p>DeepSeek V4.1 Flash 高并发执行子任务，Kimi K3.1 Pro 负责最终审查（支持 <code>final_audit_timeout_sec</code> 与 <code>budget_cap</code> 预算护栏）。</p></div>
+    <div class="card"><h3>⚡ 0.01x 成本混合路由</h3><p>DeepSeek V4.1 Flash 高并发执行 + 轻量分步（<code>--light-steps</code>）+ 2–4 线交叉核验，Kimi K3.1 Pro 终审并支持实扣积分核对与预算护栏。</p></div>
     <div class="card"><h3>🌿 Git Worktree 零冲突</h3><p>每个 Worker 独立分支与工作树，合并前通过 <code>git merge-tree</code> 预检冲突，<code>clean</code> 默认非破坏性保护主分支。</p></div>
     <div class="card"><h3>🖥️ Mission Control v2 看板</h3><p>Obsidian Dark / Vercel Light 双主题，实时追踪各 Agent 进度、费用与日志，支持一键导出 PNG 战报图与 Markdown 战报。</p></div>
     <div class="card"><h3>🧩 真正的零依赖部署</h3><p>纯 Python 3.10+ 标准库实现，无 npm/pip 依赖地狱，支持 macOS、Linux、WSL 与 Windows PowerShell。</p></div>
@@ -122,7 +122,7 @@ footer{margin-top:48px;padding-top:20px;border-top:1px solid var(--bd);color:var
 </section>
 <footer>
   <span>Hive Mode 豆包蜂巢模式 (doubao-hive-mode) · MIT License</span>
-  <span><a href="https://github.com/lizi600jin/hive-mode">GitHub</a> · <a href="https://github.com/lizi600jin/hive-mode/releases/tag/v2.0.0">v2.0.0 Release</a> · <a href="https://lizi600jin.github.io/hive-mode/sitemap.xml">Sitemap</a></span>
+  <span><a href="https://github.com/lizi600jin/hive-mode">GitHub</a> · <a href="https://github.com/lizi600jin/hive-mode/releases/tag/v2.1.0">v2.1.0 Release</a> · <a href="https://lizi600jin.github.io/hive-mode/sitemap.xml">Sitemap</a></span>
 </footer>
 </div>
 <script>
