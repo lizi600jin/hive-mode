@@ -180,6 +180,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <button class="btn" id="preflightBtn">🛡️ 冲突预检</button>
     <button class="btn ok" id="mergeBtn">⎇ 安全合并</button>
     <button class="btn danger" id="cleanBtn">🧹 安全清理</button>
+    <button class="btn" id="reportBtn" title="导出本次蜂群战报">📊 导出战报</button>
     <button class="btn primary" id="cfgBtn">⚙ 模型与积分</button>
   </div>
 </header>
@@ -238,6 +239,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
     </div>
   </aside>
 </main>
+<dialog class="drawer-bg" id="reportDrawer" aria-labelledby="reportTitle"><div class="drawer" style="max-width:680px"><div style="display:flex;justify-content:space-between;align-items:center"><h3 id="reportTitle" style="font-size:15px">导出本次蜂群战报</h3><button class="btn sm" id="reportClose" aria-label="关闭战报" autofocus>✕</button></div><canvas id="reportCanvas" width="960" height="500" style="width:100%;height:auto;border-radius:10px;border:1px solid var(--border)"></canvas><div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn" id="copyMdBtn">复制 Markdown 摘要</button><button class="btn primary" id="dlPngBtn">下载 PNG 战报卡片</button></div></div></dialog>
 <dialog class="drawer-bg" id="cfgDrawer" aria-labelledby="cfgTitle">
   <div class="drawer">
     <div style="display:flex;justify-content:space-between;align-items:center">
@@ -514,6 +516,38 @@ $('cfgBtn').onclick=async()=>{
   for(const k of Object.keys(BRANDS)){const el=$('nk_'+k);if(el)el.value=nickOf(k)}
   $('cfgDrawer').showModal();
 };
+function buildReportData(){
+  const st=S.state||{},tasks=Object.values(st.tasks||{}),workers=Object.values(st.workers||{});
+  const done=tasks.filter(t=>['passed','merged','completed','done'].includes(t.status)).length;
+  const cost=tasks.reduce((a,t)=>a+Number(t.est_cost||0),0),pf=S.preflight;
+  const pfText=pf?(pf.conflicts?.length?`冲突 ${pf.conflicts.length}`:`待合并 ${pf.ready?.length||0}`):'待检测';
+  const models=[...new Set(workers.map(w=>w.model||w.role).filter(Boolean))];
+  return {goal:st.goal||'未命名蜂群任务',preset:st.preset||'balanced',done,total:tasks.length,workers:workers.length,cost,pfText,models};
+}
+function drawReportCard(){
+  const d=buildReportData(),cv=$('reportCanvas'),ctx=cv.getContext('2d'),w=cv.width,h=cv.height;
+  const g=ctx.createLinearGradient(0,0,w,h);g.addColorStop(0,'#0f172a');g.addColorStop(1,'#1e293b');
+  ctx.fillStyle=g;ctx.fillRect(0,0,w,h);ctx.strokeStyle='#334155';ctx.lineWidth=2;ctx.strokeRect(24,24,w-48,h-48);
+  ctx.fillStyle='#f59e0b';ctx.font='700 26px system-ui,sans-serif';ctx.fillText('⬡ HIVE MODE v2 · 蜂群战报',56,78);
+  ctx.fillStyle='#e2e8f0';ctx.font='600 28px system-ui,sans-serif';ctx.fillText(d.goal.length>36?d.goal.slice(0,36)+'…':d.goal,56,134);
+  [['任务完成',`${d.done} / ${d.total}`],['估算积分',d.cost.toFixed(2)],['活跃成员',`${d.workers} 位`],['合并预检',d.pfText]].forEach(([lbl,val],i)=>{
+    const x=56+i*218,y=180;ctx.fillStyle='rgba(30,41,59,0.9)';ctx.fillRect(x,y,200,118);
+    ctx.strokeStyle='#475569';ctx.lineWidth=1;ctx.strokeRect(x,y,200,118);
+    ctx.fillStyle='#94a3b8';ctx.font='500 16px system-ui,sans-serif';ctx.fillText(lbl,x+18,y+38);
+    ctx.fillStyle='#f8fafc';ctx.font='700 26px system-ui,sans-serif';ctx.fillText(val,x+18,y+84);
+  });
+  ctx.fillStyle='#cbd5e1';ctx.font='500 18px system-ui,sans-serif';ctx.fillText(`预设: ${d.preset} · 出战: ${d.models.join(' / ')||'DeepSeek / Kimi'}`,56,356);
+  ctx.fillStyle='#64748b';ctx.font='500 16px monospace';ctx.fillText('Zero-dependency /swarm · github.com/lizi600jin/hive-mode',56,436);
+}
+function buildReportMd(){
+  const d=buildReportData();
+  return `### 🐝 Hive Mode v2 蜂群战报\n\n- **目标**：${d.goal}\n- **完成进度**：${d.done} / ${d.total}\n- **活跃成员**：${d.workers} 位（预设：\`${d.preset}\`）\n- **估算积分**：${d.cost.toFixed(2)}\n- **合并预检**：${d.pfText}\n\n> Powered by [Hive Mode](https://github.com/lizi600jin/hive-mode)`;
+}
+$('reportBtn').onclick=()=>{drawReportCard();$('reportDrawer').showModal()};
+$('reportClose').onclick=()=>$('reportDrawer').close();
+$('reportDrawer').onclick=e=>{if(e.target===$('reportDrawer'))$('reportDrawer').close()};
+$('dlPngBtn').onclick=()=>{const a=document.createElement('a');a.download='hive-mode-report.png';a.href=$('reportCanvas').toDataURL('image/png');a.click();toast('已下载 PNG 战报卡片')};
+$('copyMdBtn').onclick=async()=>{try{await navigator.clipboard.writeText(buildReportMd());toast('已复制 Markdown 战报摘要')}catch{toast('复制失败，请检查剪贴板权限')}};
 $('cfgClose').onclick=()=>$('cfgDrawer').close();
 $('nickSave').onclick=()=>{const o={};for(const k of Object.keys(BRANDS))o[k]=$('nk_'+k).value;saveCustomNicks(o);toast('自定义模型名称已保存并生效')};
 $('nickReset').onclick=()=>{saveCustomNicks({});for(const k of Object.keys(BRANDS))$('nk_'+k).value=BRANDS[k].moe;toast('已恢复默认外号')};

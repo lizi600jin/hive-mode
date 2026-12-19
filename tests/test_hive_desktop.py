@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -277,14 +278,17 @@ class LoginWithQrTests(unittest.TestCase):
 
     def test_qr_outside_tempdir_is_rejected(self):
         (self.tmp / "scenario.txt").write_text("invalid_qr")
-        # The fake CLI temp dir lives under the system temp dir, so an outside path must be elsewhere.
-        bad = Path(tempfile.gettempdir()).parent / "hive-evil-qr-test.png"
+        # Use a temp subdir as the mocked system temp dir so non-root runs can test an outside path cleanly.
+        fake_tmp = self.tmp / "sys_tmp"
+        fake_tmp.mkdir(parents=True, exist_ok=True)
+        bad = self.tmp / "hive-evil-qr-test.png"
         bad.write_bytes(b"\x89PNG fake")
         (self.tmp / "bad_qr.txt").write_text(str(bad))
         qrs: list[str] = []
         lines: list[str] = []
         try:
-            res = hive_desktop.login_with_qr("doubao", timeout_sec=30, on_qr=qrs.append, on_line=lines.append)
+            with unittest.mock.patch.object(hive_desktop.tempfile, "gettempdir", return_value=str(fake_tmp)):
+                res = hive_desktop.login_with_qr("doubao", timeout_sec=30, on_qr=qrs.append, on_line=lines.append)
             self.assertFalse(res["ok"])
             self.assertEqual(qrs, [])
             self.assertTrue(bad.exists(), "paths outside the temp directory must never be deleted")
