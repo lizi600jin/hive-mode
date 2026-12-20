@@ -56,6 +56,18 @@ hive mode Refactor the authentication module, add edge-case unit tests, and summ
 | **`eco`** | DeepSeek V4.1 Flash 1214 (`0.01x`, `high`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | DeepSeek V4.1 Flash 1214 (`0.01x`, `max`) |
 | **`max`** | DeepSeek V4.1 Flash 1214 (`0.01x`, `xhigh`) | **Qwen 4 Max** (`0.47x`, `high`) | **Kimi K3.1 Pro** (`0.95x`, `max`) |
 
+## Lightweight steps
+
+Enable **轻量分步** in the dashboard, set `"light_steps": true` in the plan, or pass `--light-steps` to `run` or `resume`. It defaults to off and works with any preset. Put shared requirements in `instructions` and ordered actions in a task’s `steps` array. Each step uses a fresh session in the same worktree, receives a short handoff and has its own budget check and billing entry. Tasks without steps get one compact request. Verification runs on the combined delivery. More calls may cost more, and fee waivers depend on the actual bill.
+
+Resume restores spawned tasks and completed steps. Merge requires a completed real run, an explicit JSON PASS from the final reviewer, successful cross-checks when enabled, and unchanged reviewed branch commits. Run `hive resume -p .` to review legacy or changed branches.
+
+## Billing and cross-checks
+
+Only confirmed debits count toward the dashboard total. The current CLI results lack per-call charges. After the run stops, open the billing panel, match each entry to the provider statement, and record the charge. Enter zero for a waived charge or clear the field to undo confirmation. Resume keeps the ledger. A fresh run starts a new one. The budget guard uses confirmed debits plus estimates for pending calls and reserves for concurrent calls. Actual charges may exceed the guard.
+
+For cross-checks, confirm the option in the dashboard or set `"cross_verify": true`, `"cross_verify_ack": true` and `"lane_count": 3` in the plan. Choose two to four lanes. Gold paths show dispatch and dashed violet paths show cross-checks. If the runner dies, reopening the board detects the released project lock and pauses the interrupted run. Check the workspace and statement before resuming.
+
 ## Privacy & License
 No telemetry, no cloud relay. The dashboard binds strictly to `127.0.0.1` and keeps all state locally under `.hive/`. Licensed under [MIT](./LICENSE).
 

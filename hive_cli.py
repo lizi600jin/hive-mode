@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """v2 Hive CLI: init, doctor, run, resume, spawn, post, board, merge, clean, interactive serve."""
 from __future__ import annotations
-import argparse, re, errno, http.server, json, os, platform, shutil, signal, subprocess, sys, threading, time, urllib.request, webbrowser
+import argparse, uuid, re, errno, http.server, json, os, platform, shutil, signal, subprocess, sys, threading, time, urllib.request, webbrowser
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import parse_qs, urlparse
 from hive_board import (
-    checked_file, project_lock, safe_worktree, validate_budget, load_control, set_worker_paused,
-    MODEL_CATALOG, MODEL_PRESETS, SKILL_DIR, DEFAULT_FINAL_AUDIT_TIMEOUT_SEC, append_board, enqueue_spawn,
+    checked_file, project_lock, safe_worktree, validate_budget, now_iso, refresh_billing, validate_charge, load_control, set_worker_paused,
+    infer_colony, build_colonies, analyze_plan,
+    MODEL_CATALOG, MODEL_PRESETS, SKILL_DIR, DEFAULT_FINAL_AUDIT_TIMEOUT_SEC, DEFAULT_LANE_COUNT, append_board, enqueue_spawn,
     ensure_git_exclude, hive_paths, is_git_repo, load_state, load_user_config, read_board, effective_config, read_object, write_json, save_state, save_user_config,
 )
 from hive_doubao import get_changed_files, get_diff_preview, DoubaoBinEnvError, find_doubao_bin, list_available_models
@@ -287,11 +289,14 @@ def cmd_init(args: argparse.Namespace) -> None:
         pr = effective_config(pdir, read_object(paths["plan"]))
         save_state(pdir, {
             "project": str(pdir), "goal": "", "status": "initialized", **pr,
+            "est_cost": 0.0, "credits_used": 0.0, "total_calls": 0, "credits_by_model": {},
+            "billing_entries": [], "budget_used": 0.0, "billed_calls": 0,
+            "cross_verify_status": "pending" if pr.get("cross_verify") else "disabled",
             "members": {
                 "@coordinator": {"role": "coordinator", "status": "active", "model": pr["final_verifier_model"]},
                 "@verifier": {"role": "verifier", "status": "idle", "model": pr["verifier_model"]},
                 "@monitor": {"role": "monitor", "status": "watching", "model": "builtin"},
-            }, "tasks": {},
+            }, "tasks": {}, "lanes": {},
         })
     print(f"Initialized Hive v2 at {paths['base']}")
 
@@ -303,13 +308,17 @@ def cmd_post(args: argparse.Namespace) -> None:
 def cmd_spawn(args: argparse.Namespace) -> None:
     pdir = Path(args.project).resolve()
     task_obj = {
-        "id": args.id or f"D{int(time.time()) % 10000}",
+        "id": args.id or "D" + uuid.uuid4().hex[:12],
         "worker": args.worker if args.worker.startswith("@") else f"@{args.worker}",
         "title": args.title, "instructions": args.instructions,
         "owned_paths": [x.strip() for x in args.owned.split(",") if x.strip()] if args.owned else [],
         "forbidden_paths": [x.strip() for x in args.forbidden.split(",") if x.strip()] if args.forbidden else [],
         "depends_on": [x.strip() for x in args.depends.split(",") if x.strip()] if args.depends else [],
     }
+    if getattr(args, "step", None):
+        if any(not step.strip() for step in args.step):
+            raise ValueError("轻量分步内容不能为空")
+        task_obj["steps"] = args.step
     enqueue_spawn(pdir, task_obj)
     print(json.dumps({"queued": True, "task": task_obj}, ensure_ascii=False))
 
@@ -326,10 +335,43 @@ def cmd_run(args: argparse.Namespace, resume: bool = False) -> None:
     sys.exit(run_hive_plan(pdir, plan_path, getattr(args, "preset", None), getattr(args, "worker_model", None),
                            getattr(args, "verifier_model", None), getattr(args, "effort", None),
                            getattr(args, "max_workers", None), getattr(args, "no_worktree", False),
-                           getattr(args, "no_verify", False), getattr(args, "dry_run", False), resume))
+                           getattr(args, "no_verify", False), getattr(args, "dry_run", False), resume, light_steps=getattr(args, "light_steps", None)))
+
+@contextmanager
+def _project_snapshot(pdir: Path) -> Iterator[tuple[dict[str, Any], bool]]:
+    """The runner holds project_lock from before loading the plan through its final save."""
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(project_lock(pdir))
+        except TimeoutError:
+            yield load_state(pdir), False
+            return
+        st = load_state(pdir)
+        if st.get("status") == "running":
+            reason = "调度器已中断，已暂停任务。请检查工作区和账单后续跑。"
+            st.update(status="paused", last_error=reason, finished_at=now_iso(), reserved_cost=0.0)
+            for task in st.get("tasks", {}).values():
+                if task.get("status") in ("running", "verifying", "reworking"):
+                    task["status"] = "paused"
+            for member in st.get("members", {}).values():
+                if member.get("status") in ("working", "verifying", "reworking", "cross-verifying",
+                                             "answering", "coordinating", "watching"):
+                    member["status"] = "paused"
+            save_state(pdir, st)
+            append_board(pdir, "@monitor", "alert", reason, ["@coordinator", "@owner"])
+        yield st, True
+
+
+def _live_state(pdir: Path) -> dict[str, Any]:
+    st = load_state(pdir)
+    if st.get("status") == "running":
+        with _project_snapshot(pdir) as (st, _):
+            return st
+    return st
+
 
 def render_board(pdir: Path) -> str:
-    st, posts = load_state(pdir), read_board(pdir, limit=20)
+    st, posts = _live_state(pdir), read_board(pdir, limit=20)
     tasks = st.get("tasks", {})
     done = sum(1 for t in tasks.values() if t.get("status") == "done")
     lines = [
@@ -344,6 +386,44 @@ def render_board(pdir: Path) -> str:
         msg = e.get("message", "").replace("\n", " ")[:100]
         lines.append(f"  #{e.get('seq',0):<3} {e.get('ts','')[11:19]} {e.get('from',''):<14} -> {','.join(e.get('to',[])):<16} [{e.get('type','')}] {msg}")
     return "\n".join(lines)
+
+def _enrich_state_for_view(st: dict[str, Any]) -> dict[str, Any]:
+    """Attach inferred colonies and 0-token plan lint for both new and legacy snapshots."""
+    tasks = st.get("tasks")
+    if isinstance(tasks, dict) and tasks:
+        out = dict(st)
+        enriched: dict[str, Any] = {}
+        for tid, t in tasks.items():
+            if isinstance(t, dict) and (not t.get("colony") or not t.get("colony_kind")):
+                enriched[tid] = {**t, **infer_colony(t)}
+            else:
+                enriched[tid] = t
+        out["tasks"] = enriched
+        if not out.get("colonies"):
+            out["colonies"] = build_colonies(enriched)
+        if not out.get("plan_lint"):
+            out["plan_lint"] = analyze_plan(enriched, int(out.get("max_workers") or 3), bool(out.get("cross_verify")), bool(out.get("light_steps")))
+        return out
+    return st
+
+def cmd_lint(args: argparse.Namespace) -> None:
+    pdir = Path(args.project).resolve()
+    plan_path = Path(args.plan).resolve() if getattr(args, "plan", None) else hive_paths(pdir)["plan"]
+    if not plan_path.exists():
+        sys.exit(f"Plan not found: {plan_path}")
+    plan = read_object(plan_path)
+    cfg = effective_config(pdir, plan)
+    report = analyze_plan(plan.get("tasks") or [], int(cfg["max_workers"]), bool(cfg["cross_verify"]), bool(cfg["light_steps"]))
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    print(f"Hive Plan Lint | 评级: {report['grade_label']} ({report['score']}/100) | 任务: {report['task_count']} | 最大并行度: {report['max_parallel']} | 建议并发: {report['recommended_workers']}")
+    if report["colony_counts"]:
+        print("分工巢穴: " + " · ".join(f"{k}({v})" for k, v in report["colony_counts"].items()))
+    if not report["warnings"]:
+        print("体检通过：未发现路径重叠、过度拆分或串行瓶颈。")
+    for w in report["warnings"]:
+        print(f"- [{w['severity'].upper()}] {w['message']}")
 
 def cmd_board(args: argparse.Namespace) -> None:
     pdir = Path(args.project).resolve()
@@ -361,6 +441,21 @@ def _hive_branch(branch: Any) -> bool:
     return isinstance(branch, str) and bool(re.fullmatch(r"hive/[\w-]+", branch))
 
 
+def _merge_blocker(state: dict[str, Any]) -> str:
+    if state.get("dry_run"):
+        return "模拟运行不能合并"
+    if not state.get("tasks"):
+        return "没有通过审核的任务"
+    if state.get("status") != "completed" or any(t.get("status") != "done" for t in state.get("tasks", {}).values()):
+        return "项目尚未全部通过，请检查失败或暂停的任务后续跑"
+    cross_status = state.get("cross_verify_status")
+    if (state.get("cross_verify") or cross_status not in (None, "disabled")) and cross_status != "passed":
+        return "交叉核验未通过，禁止合并"
+    if state.get("final_audit") != "completed" or state.get("final_audit_verdict") != "PASS":
+        return "缺少有效的终审 PASS，请使用 hive resume 重新审核"
+    return ""
+
+
 def preflight_merge_conflicts(pdir: Path) -> dict[str, Any]:
     ready, conflicts = [], []
     result = {"ok": False, "ready": ready, "conflicts": conflicts}
@@ -375,7 +470,13 @@ def preflight_merge_conflicts(pdir: Path) -> dict[str, Any]:
     # Fold each successful merge into the next probe without updating HEAD or the index.
     tree = head.stdout.strip()
     parents = [tree]
-    for tid, t in load_state(pdir).get("tasks", {}).items():
+    state = load_state(pdir)
+    tasks = state.get("tasks", {})
+    if tasks or state.get("status") not in (None, "initialized"):
+        blocker = _merge_blocker(state)
+        if blocker:
+            return {**result, "error": blocker}
+    for tid, t in tasks.items():
         if t.get("status") != "done" or not t.get("branch") or t.get("cleaned"):
             continue
         br = t["branch"]
@@ -385,6 +486,8 @@ def preflight_merge_conflicts(pdir: Path) -> dict[str, Any]:
         if ref.returncode:
             return {**result, "error": f"任务分支不存在：{br}"}
         oid = ref.stdout.strip()
+        if state.get("audited_branches", {}).get(br) != oid:
+            return {**result, "ready": [], "error": f"{br} 当前提交未经终审，请续跑后再合并"}
         if _git(pdir, "merge-base", "--is-ancestor", oid, "HEAD").returncode == 0 or oid in parents:
             continue
         if len(parents) == 1:
@@ -531,6 +634,7 @@ def _write_server_info(pdir: Path, port: int, pid: int) -> dict[str, Any]:
 
 def cmd_stop(args: argparse.Namespace) -> None:
     pdir = Path(args.project).resolve()
+    _live_state(pdir)
     info = _probe_server(pdir)
     if not info:
         print("No live hive serve instance for this project.")
@@ -556,9 +660,28 @@ def validate_config(body: dict[str, Any], current: dict[str, Any]) -> dict[str, 
     if type(body.get("save_global", False)) is not bool:
         raise ValueError("全局默认选项必须为布尔值")
     bc = validate_budget(body.get("budget_cap", current.get("budget_cap", 0.0)))
+    if "free_quota" in body:
+        raise ValueError("已停用免费额度余额，请刷新看板并按账单核对实扣积分")
+    light_steps = body.get("light_steps", current.get("light_steps", False))
+    if type(light_steps) is not bool:
+        raise ValueError("轻量分步开关必须为布尔值")
+    if "cross_verify" in body and type(body["cross_verify"]) is not bool:
+        raise ValueError("多线并行蜂巢开关必须为布尔值")
+    was_cross = current.get("cross_verify") is True
+    cross = bool(body.get("cross_verify", was_cross))
+    if cross and body.get("cross_verify_ack", was_cross and current.get("cross_verify_ack")) is not True:
+        raise ValueError("多线交叉核验可能增加调用次数和积分消耗，请先阅读提示并二次确认")
+    lc_raw = body.get("lane_count", current.get("lane_count", DEFAULT_LANE_COUNT))
+    if cross:
+        if type(lc_raw) is not int or not 2 <= lc_raw <= 4:
+            raise ValueError("多线并行工作流数量必须是 2 到 4 的整数")
+        lane_count = lc_raw
+    else:
+        lane_count = 1
     models = {m["id"]: m["efforts"] for m in list_available_models(MODEL_CATALOG)}
     base = MODEL_PRESETS.get(name, current)
-    cfg = {"preset": name, "max_workers": pool, "budget_cap": bc,
+    cfg = {"preset": name, "max_workers": pool, "budget_cap": bc, "cross_verify_ack": cross,
+           "cross_verify": cross, "lane_count": lane_count, "light_steps": light_steps,
            "final_audit_timeout_sec": current.get("final_audit_timeout_sec", DEFAULT_FINAL_AUDIT_TIMEOUT_SEC)}
     for role, label in (("worker", "执行"), ("verifier", "验收"), ("final_verifier", "终审")):
         mk, ek = role + "_model", role + "_effort"
@@ -580,6 +703,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         cmd_init(argparse.Namespace(project=str(pdir)))
     else:
         _install_dashboard(paths["dashboard"])
+    _live_state(pdir)
     live = _probe_server(pdir)
     if live:
         print(f"HIVE_DASHBOARD_URL={live['url']}", flush=True)
@@ -652,9 +776,11 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 with api_lock:
                     cur = effective_config(pdir, read_object(paths["plan"]))
                 mem = _system_ram_gb()
+                user_config = load_user_config()
+                user_config.pop("free_quota", None)
                 return self._json(200, {"ok": True, "presets": MODEL_PRESETS, "current": cur,
                                         "catalog": list_available_models(MODEL_CATALOG),
-                                        "global_config": load_user_config(), "ram_gb": mem,
+                                        "global_config": user_config, "ram_gb": mem,
                                         "recommended_max_workers": 2 if mem < 6 else (3 if mem < 12 else 5)})
             if u.path == "/api/log":
                 w = parse_qs(u.query).get("worker", [""])[0].lstrip("@")
@@ -680,14 +806,19 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 return self._json(200, {"ok": True, "control": load_control(pdir)})
             if u.path == "/api/diff":
                 tid = parse_qs(u.query).get("task", [""])[0].strip()
-                t = load_state(pdir).get("tasks", {}).get(tid)
+                st = _live_state(pdir)
+                if "billing_entries" not in st:
+                    refresh_billing(st)
+                t = st.get("tasks", {}).get(tid)
                 if not t: return self._json(404, {"error": "任务不存在"})
                 wt = safe_worktree(pdir, t)
                 files = t.get("changed_files") or (get_changed_files(wt) if wt and wt.exists() else [])
                 diff = t.get("diff_preview") or (get_diff_preview(wt) if wt and wt.exists() else "")
                 return self._json(200, {"ok": True, "task_id": tid, "worker": t.get("worker", ""), "status": t.get("status", ""),
                     "changed_files": files, "diff_preview": diff, "verify_report": t.get("verify_report", ""),
-                    "est_cost": t.get("est_cost", 0.0), "last_error_kind": t.get("last_error_kind", "")})
+                    "est_cost": t.get("est_cost", 0.0), "credits_used": t.get("credits_used", 0.0),
+                    "billed_calls": t.get("billed_calls", 0), "pending_calls": t.get("pending_calls", 0),
+                    "last_error_kind": t.get("last_error_kind", "")})
             if u.path.startswith("/assets/avatars/"):
                 name = u.path[len("/assets/avatars/"):]
                 allowed = {f"{m}.{e}" for m in ("deepseek", "kimi", "qwen", "glm", "doubao") for e in ("png", "webp", "jpg")}
@@ -707,6 +838,11 @@ def cmd_serve(args: argparse.Namespace) -> None:
                 return self._json(404, {"error": "页面不存在"})
             if Path(self.translate_path(self.path)).is_symlink():
                 return self._json(403, {"error": "不支持符号链接"})
+            if u.path == "/state.json":
+                st = _live_state(pdir)
+                if "billing_entries" not in st:
+                    refresh_billing(st)
+                return self._json(200, _enrich_state_for_view(st))
             return super().do_GET()
 
         def do_POST(self) -> None:
@@ -729,34 +865,61 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
         def _post(self, body: dict[str, Any]) -> None:
             if self.path == "/api/config":
-                with api_lock:
+                with api_lock, _project_snapshot(pdir) as (st, writable):
+                    if not writable and st.get("status") != "running":
+                        return self._json(409, {"error": "项目正在启动或执行其他操作，请稍后重试"})
                     plan = read_object(paths["plan"])
                     cfg = validate_config(body, effective_config(pdir, plan))
                     if paths["plan"].exists():
                         plan.update(cfg)
                         plan.pop("effort", None)
+                        plan.pop("free_quota", None)
                         write_json(paths["plan"], plan)
                     write_json(paths["config"], cfg)
                     if body.get("save_global"):
                         save_user_config(cfg)
-                    st = load_state(pdir)
-                    if st.get("status") == "initialized":
+                    if writable and st.get("status") == "initialized":
                         st.update(cfg)
+                        refresh_billing(st)
+                        st["cross_verify_status"] = "pending" if cfg["cross_verify"] else "disabled"
                         for member, key in (("@verifier", "verifier_model"), ("@coordinator", "final_verifier_model")):
                             if member in st.get("members", {}):
                                 st["members"][member]["model"] = cfg[key]
                         save_state(pdir, st)
-                append_board(pdir, "@owner", "config",
-                             f"已保存下次运行的模型分工，并发上限为 {cfg['max_workers']}。"
+                    elif writable and st:
+                        # Leave the models and lanes of completed tasks intact.
+                        st["next_run_config"] = cfg
+                        save_state(pdir, st)
+                note = "配置已保存。"
+                if st.get("status") != "initialized":
+                    note += "模型和工作流配置将在续跑或新运行时生效，当前看板保留本次记录。"
+                append_board(pdir, "@owner", "config", note + f"并发上限 {cfg['max_workers']}，工作流 {cfg['lane_count']} 条。"
                              + ("已设为全局默认。" if body.get("save_global") else ""), ["@all"])
-                return self._json(200, {"ok": True, "current": cfg})
+                return self._json(200, {"ok": True, "current": cfg, "note": note})
+            if self.path == "/api/billing":
+                if not isinstance(body.get("id"), str) or "charged" not in body or "previous" not in body:
+                    raise ValueError("缺少调用编号或核对金额")
+                amount = None if body["charged"] is None else validate_charge(body["charged"])
+                previous = None if body["previous"] is None else validate_charge(body["previous"])
+                with api_lock, _project_snapshot(pdir) as (st, writable):
+                    if not writable:
+                        return self._json(409, {"error": "项目正在执行任务，请在暂停或结束后核对"})
+                    entry = next((e for e in st.get("billing_entries", []) if e["id"] == body["id"]), None)
+                    if entry is None or entry["charged"] != previous:
+                        return self._json(409, {"error": "调用记录已变动，请关闭并重新打开账单"})
+                    entry["charged"] = amount
+                    refresh_billing(st)
+                    save_state(pdir, st)
+                    return self._json(200, {"ok": True, "credits_used": st["credits_used"]})
+            if self.path == "/api/quota":
+                return self._json(410, {"error": "已停用免费额度余额，请刷新看板并按账单核对实扣积分"})
             if self.path == "/api/steer":
                 to, msg = body.get("to") or "@all", body.get("msg") or body.get("message")
                 if not isinstance(to, str) or not isinstance(msg, str):
                     raise ValueError("指令和接收人必须是文本")
                 msg = msg.strip()
                 if not msg: return self._json(400, {"error": "指令不能为空"})
-                st = load_state(pdir)
+                st = _live_state(pdir)
                 if not isinstance(body.get("wake", False), bool):
                     raise ValueError("唤醒选项必须为布尔值")
                 wake = body.get("wake", False) and to != "@all"
@@ -845,6 +1008,7 @@ def main() -> None:
     sp = sub.add_parser("spawn"); sp.add_argument("-p", "--project", default="."); sp.add_argument("--id", default=None)
     sp.add_argument("--worker", required=True); sp.add_argument("--title", required=True)
     sp.add_argument("--instructions", required=True); sp.add_argument("--owned", default="")
+    sp.add_argument("--step", action="append", help="轻量分步的单步指令，可重复")
     sp.add_argument("--forbidden", default=""); sp.add_argument("--depends", default=""); sp.set_defaults(fn=cmd_spawn)
     for cname, rflag in [("run", False), ("resume", True)]:
         sp = sub.add_parser(cname); sp.add_argument("-p", "--project", default="."); sp.add_argument("--plan", default=None)
@@ -852,7 +1016,10 @@ def main() -> None:
         sp.add_argument("--worker-model", default=None); sp.add_argument("--verifier-model", default=None)
         sp.add_argument("--effort", default=None); sp.add_argument("--max-workers", type=int, choices=range(1, 6), default=None)
         sp.add_argument("--no-worktree", action="store_true"); sp.add_argument("--no-verify", action="store_true")
+        sp.add_argument("--light-steps", action=argparse.BooleanOptionalAction, help="轻量分步执行计划中的 steps")
         sp.add_argument("--dry-run", action="store_true"); sp.set_defaults(fn=lambda a, rf=rflag: cmd_run(a, rf))
+    sp = sub.add_parser("lint"); sp.add_argument("-p", "--project", default="."); sp.add_argument("--plan", default=None)
+    sp.add_argument("--json", action="store_true"); sp.set_defaults(fn=cmd_lint)
     sp = sub.add_parser("board"); sp.add_argument("-p", "--project", default=".")
     sp.add_argument("--watch", action="store_true"); sp.add_argument("--interval", type=float, default=2.0); sp.set_defaults(fn=cmd_board)
     sp = sub.add_parser("serve"); sp.add_argument("-p", "--project", default="."); sp.add_argument("--port", type=int, default=8765)
