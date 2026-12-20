@@ -331,6 +331,7 @@ body:has(dialog[open]){overflow:hidden}
     <button class="btn" id="preflightBtn">🛡️ 冲突预检</button>
     <button class="btn ok" id="mergeBtn">⎇ 安全合并</button>
     <button class="btn danger" id="cleanBtn">🧹 安全清理</button>
+    <button class="btn" id="reportBtn" title="导出本次蜂群战报">📊 导出战报</button>
     <button class="btn primary" id="cfgBtn">⚙ 模型与积分</button>
   </div>
 </header>
@@ -921,6 +922,161 @@ function selectLint(){
       <div class="insp-bd">${(lint.warnings||[]).length?lint.warnings.map(w=>`<div class="lint-warn ${esc(w.severity)}"><b>[${esc(w.severity==='high'?'高优预警':w.severity==='medium'?'协同提醒':'轻提示')}]</b> ${esc(w.message)}</div>`).join(''):'<div style="color:var(--ok)">✓ 体检全绿：无并行目录重叠、无明显过度拆分，上下文已按巢室隔离。</div>'}</div>
     </div>`;
 }
+function honeycomb(cells,pitch,width){
+  // Grow outwards from the centre of a triangular lattice, clipped to the lane width.
+  const n=cells.length,h=pitch*2/Math.sqrt(3),step=h*.75;
+  const span=Math.max(.5,Math.min((width/pitch-1)/2,Math.ceil(Math.sqrt(n))));
+  const points=[];
+  const rows=Math.ceil(n/Math.floor(2*span))+Math.ceil(Math.sqrt(n));
+  for(let y=-rows;y<=rows;y++){
+    for(let k=-Math.floor(2*span);k<=2*span;k++){
+      if((k+y)%2===0)points.push({x:k/2,y});
+    }
+  }
+  const dist=p=>p.x*p.x+.75*p.y*p.y;
+  points.sort((a,b)=>dist(a)-dist(b)||b.y-a.y||a.x-b.x);
+  const used=points.slice(0,n),xs=used.map(p=>p.x),ys=used.map(p=>p.y);
+  const left=Math.min(...xs),top=Math.min(...ys),w=(Math.max(...xs)-left+1)*pitch;
+  const coords=used.map(p=>({x:(p.x-left)*pitch,y:(p.y-top)*step}));
+  return {w,h:(Math.max(...ys)-top)*step+h+32,
+    centres:coords.map(p=>({x:p.x+pitch/2,y:p.y+h/2+32})),
+    html:coords.map((p,i)=>cells[i](p.x+1,p.y+1,pitch-2,h-2)).join('')};
+}
+function hiveCell(model,opts){
+  const kind=/^(task|role)$/.test(opts.kind||'')?opts.kind:'';
+  const status=/^[a-z0-9_-]+$/i.test(String(opts.status||''))?opts.status:'';
+  const cls=[kind,status,opts.core?'coordinator':'',opts.sel?'sel':''].filter(Boolean).join(' ');
+  return (x,y,w,h)=>`<div class="hive-cell ${esc(cls)}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px" role="button" tabindex="0" ${opts.attrs||''} onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}">
+    <div class="hive-cell-in">
+      ${avHtml(model,'hc-av hex-av')}
+      <div class="hc-title" title="${esc(opts.title)}">${esc(opts.title)}</div>
+      <div class="hc-sub" title="${esc(opts.sub||'')}">${esc(opts.sub||'')}</div>
+      <div class="hc-row"><span class="pill ${statusCls(status)}" title="${esc(zh(opts.status))}">${esc(zh(opts.status))}</span>${opts.badge?`<span class="hc-credit">${esc(opts.badge)}</span>`:''}</div>
+    </div>
+  </div>`;
+}
+function taskCell(id,t){
+  const m=t.model||((S.state.members||{})[t.worker]||{}).model||S.state.worker_model||'';
+  const b=BRANDS[brandOf(m)];
+  return hiveCell(m,{kind:'task',status:t.status||'pending',sel:S.selType==='task'&&S.selId===id,
+    title:t.title||id,badge:taskCharge(t),sub:S.state.light_steps?`${id} · ${t.status==='done'?(t.steps?.length||1):(t.step_reports?.length||0)}/${t.steps?.length||1} 步`:`${id} · ${b.name}`,
+    attrs:`data-task="${esc(id)}" onclick="selectTask(this.dataset.task)"`});
+}
+function memberCell(n,m){
+  const model=m.model||'';
+  const pausedSet=new Set((S.control&&S.control.paused_workers)||[]);
+  const status=pausedSet.has(n)?'paused':(m.status||'idle');
+  const roleLabel={coordinator:'协调官',verifier:'验收官',monitor:'巡检官'}[m.role]||'成员';
+  return hiveCell(model,{kind:'role',status,sel:S.selType==='worker'&&S.selId===n,
+    title:roleLabel,core:m.role==='coordinator',sub:n,
+    attrs:`data-worker="${esc(n)}" onclick="selectWorker(this.dataset.worker)"`});
+}
+function renderHiveTopology(box){
+  const st=S.state||{},tasks=st.tasks||{},members=st.members||{},lanes=st.lanes||{};
+  const laneKeys=Object.keys(lanes).filter(k=>lanes[k]&&Array.isArray(lanes[k].tasks));
+  const taskIds=Object.keys(tasks);
+  const groups=[],assigned=new Set();
+  laneKeys.forEach(k=>{
+    const ids=(lanes[k].tasks||[]).filter(id=>tasks[id]);
+    if(!ids.length)return;
+    ids.forEach(id=>assigned.add(id));
+    groups.push({key:k,name:lanes[k].name||('工作流 '+k),cross:!!lanes[k].cross_verify,cells:ids.map(id=>taskCell(id,tasks[id]))});
+  });
+  const rest=taskIds.filter(id=>!assigned.has(id));
+  if(rest.length){
+    if(groups.length)groups[0].cells.push(...rest.map(id=>taskCell(id,tasks[id])));
+    else groups.push({key:'L1',name:'蜂巢',cross:false,cells:rest.map(id=>taskCell(id,tasks[id]))});
+  }
+  const memberEntries=Object.entries(members).filter(([n,m])=>m.role!=='worker'||!m.task_id||!tasks[m.task_id]);
+  memberEntries.sort((a,b)=>Number(b[1].role==='coordinator')-Number(a[1].role==='coordinator'));
+  const memberCells=memberEntries.map(([n,m])=>memberCell(n,m));
+  if(!groups.length&&!memberCells.length){
+    box.innerHTML='<div style="color:var(--muted);text-align:center;padding:60px 20px">蜂巢拓扑待命中：运行 <code>hive run</code> 后此处将实时呈现拼接蜂巢、成员节点与多条工作流交叉核验连线。</div>';
+    return;
+  }
+  const multi=groups.length>1,hub={key:'hub',name:'协同中枢',cells:memberCells};
+  const clusters=multi?(memberCells.length?[hub,...groups]:groups):
+    [{...(groups[0]||hub),cells:memberCells.concat(groups[0]?.cells||[])}];
+  const width=box.clientWidth||window.innerWidth;
+  const maxN=Math.max(...clusters.map(c=>c.cells.length));
+  const wide=width>=732&&maxN<=4&&memberCells.length;
+  const cols=!multi||width<448?1:(wide?3:2);
+  const gap=cols===3?34:26,slot=(width-gap*(cols-1)-32)/cols;
+  const across=maxN<=3?2:(maxN<=6&&slot>=282?2.5:slot>=345?3:2);
+  const fitHeight=cols===3&&groups.length===3&&maxN===3?(box.clientHeight-206)/(7/Math.sqrt(3)):144;
+  const pitch=Math.max(96,Math.min(144,Math.floor(slot/across),Math.max(110,Math.floor(fitHeight))));
+  const colors=['var(--info)','var(--purple)','var(--ok)','var(--warn)'];
+  clusters.forEach(c=>{
+    Object.assign(c,honeycomb(c.cells,pitch,slot));
+    c.color=c.key==='hub'?'var(--accent)':colors[Math.max(0,groups.indexOf(c))%4];
+  });
+  const height=Math.max(...clusters.map(c=>c.h)),cx=width/2,margin=multi?32:18;
+  const flows=clusters.filter(c=>c.key!=='hub');
+  clusters.forEach((c,i)=>{
+    let x=cx,y=margin;
+    if(cols===3){
+      // A raised central nest with two flanking wings and an optional lower lane.
+      const k=flows.indexOf(c);
+      if(flows.length===4){
+        if(k===-1)y+=height*.58;
+        else{x+=(k===0||k===3?-1:1)*(slot+gap);if(k>=2)y+=height+54}
+      }else if(k===1&&flows.length===3)y+=height+52;
+      else if(k>=0){x+=(k===0?-1:1)*(slot+gap);y+=height*(flows.length===2 ? .42 : .55)}
+    }else if(cols===2){
+      const odd=clusters.length%2;
+      if(!odd||i>0)x+=((i-odd)%2?1:-1)*(slot+gap)/2;
+      y+=Math.floor((i+odd)/2)*(height+48);
+    }else if(i)y=clusters[i-1].y+clusters[i-1].h+54;
+    c.x=x-c.w/2;c.y=y;
+    c.centres.forEach(p=>{p.x+=c.x;p.y+=c.y});
+  });
+  const bottom=Math.max(...clusters.map(c=>c.y+c.h)),stageH=bottom+(multi?46:18);
+  const cross=flows.length>1&&flows.some(c=>c.cross);
+  box.innerHTML=`<div class="topology-stage ${pitch<122?'compact':''}" style="height:${stageH}px">
+    ${multi?drawLaneLinks(flows,memberCells.length?hub:null,width,cross,cols):''}
+    ${clusters.map(c=>`<div class="lane-cluster" data-lane-key="${esc(c.key)}" style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;--lane:${c.color}">
+      <div class="lane-hd"><i></i><b>${esc(c.name)}</b><small>${c.cells.length} 节点</small>${c.cross&&!multi?' · 交叉核验':''}</div>
+      <div class="honeycomb">${c.html}</div></div>`).join('')}
+    ${multi?`<div class="flight-key">中枢调度${cross?'<span>交叉核验</span>':''}</div>`:''}
+  </div>`;
+}
+function drawLaneLinks(lanes,hub,width,cross,cols){
+  const paths=[];
+  function connect(a,b,audit,wrap=false){
+    let best=Infinity,start,end;
+    for(const p of a.centres)for(const q of b.centres){
+      const d=Math.hypot(p.x-q.x,p.y-q.y);
+      if(d<best){start=p;end=q;best=d}
+    }
+    let {x,y}=start,{x:u,y:v}=end;
+    const dx=u-x,dy=v-y,side=audit?1:-1;
+    let route=`M${x} ${y} Q${(x+u)/2-side*dy*.18} ${(y+v)/2+side*dx*.18} ${u} ${v}`;
+    if(cols===1){
+      // Share one trunk along each edge, with a curved spur into every comb.
+      const edge=audit?width-10:10,inner=edge+(audit?-24:24),r=Math.sign(dy)*25;
+      route=`M${x} ${y} H${inner} Q${edge} ${y} ${edge} ${y+r} V${v-r} Q${edge} ${v} ${inner} ${v} H${u}`;
+    }else if(cols===2&&Math.abs(dy)>a.h*1.2){
+      const edge=audit?width-9:9;
+      route=`M${x} ${y} C${edge} ${y} ${edge} ${y} ${edge} ${y+dy*.32} S${edge} ${v} ${u} ${v}`;
+    }else if(wrap){
+      const edge=10;
+      route=`M${x} ${y} C${x} ${edge} ${x} ${edge} ${(x+u)/2} ${edge} S${u} ${edge} ${u} ${v}`;
+    }
+    const bee=!audit&&S.state.status==='running'?`<g class="flight-bee">
+      <animateMotion path="${route}" dur="${4+paths.length*.65}s" begin="-${2+paths.length*.26}s" rotate="auto" repeatCount="indefinite"/>
+      <g fill="#ebf5ff" stroke="#716759" stroke-width=".8"><ellipse cx="-1" cy="-4" rx="4" ry="2.6" transform="rotate(32)"/><ellipse cx="-1" cy="4" rx="4" ry="2.6" transform="rotate(-32)"/></g>
+      <ellipse rx="6.5" ry="4" fill="#ffbd35" stroke="#462b0c"/><path d="M-3 -3V3M1 -4V4" stroke="#39260d" stroke-width="2"/><circle cx="5" r="2.8" fill="#613909"/>
+    </g>`:'';
+    paths.push(`<path class="lane-link${audit?' cross':''}" d="${route}"/>${bee}`);
+  }
+  if(hub)lanes.forEach(l=>connect(hub,l,false));
+  if(cross)lanes.forEach((l,i)=>{
+    if(lanes.length===2&&i===1)return;
+    const next=lanes[(i+1)%lanes.length];
+    connect(l,next,true,cols===3&&(lanes.length===4?i===0:i===lanes.length-1||lanes.length===2));
+  });
+  return `<svg class="lane-links" aria-hidden="true">${paths.join('')}</svg>`;
+}
 function renderCenter(){
   const box=$('centerView'),tasks=Object.entries(S.state.tasks||{});
   if(S.view==='hive'){
@@ -1133,4 +1289,37 @@ window.addEventListener('resize',()=>{if(S.view==='hive')renderCenter()});
   }catch{}
   poll().then(()=>runPreflight(true));setInterval(poll,1800);
 })();
+
+function buildReportData(){
+  const st=S.state||{},tasks=Object.values(st.tasks||{}),workers=Object.values(st.workers||{});
+  const done=tasks.filter(t=>['passed','merged','completed','done'].includes(t.status)).length;
+  const cost=tasks.reduce((a,t)=>a+Number(t.est_cost||0),0),pf=S.preflight;
+  const pfText=pf?(pf.conflicts?.length?`冲突 ${pf.conflicts.length}`:`待合并 ${pf.ready?.length||0}`):'待检测';
+  const models=[...new Set(workers.map(w=>w.model||w.role).filter(Boolean))];
+  return {goal:st.goal||'未命名蜂群任务',preset:st.preset||'balanced',done,total:tasks.length,workers:workers.length,cost,pfText,models};
+}
+function drawReportCard(){
+  const d=buildReportData(),cv=$('reportCanvas'),ctx=cv.getContext('2d'),w=cv.width,h=cv.height;
+  const g=ctx.createLinearGradient(0,0,w,h);g.addColorStop(0,'#0f172a');g.addColorStop(1,'#1e293b');
+  ctx.fillStyle=g;ctx.fillRect(0,0,w,h);ctx.strokeStyle='#334155';ctx.lineWidth=2;ctx.strokeRect(24,24,w-48,h-48);
+  ctx.fillStyle='#f59e0b';ctx.font='700 26px system-ui,sans-serif';ctx.fillText('⬡ HIVE MODE v2 · 蜂群战报',56,78);
+  ctx.fillStyle='#e2e8f0';ctx.font='600 28px system-ui,sans-serif';ctx.fillText(d.goal.length>36?d.goal.slice(0,36)+'…':d.goal,56,134);
+  [['任务完成',`${d.done} / ${d.total}`],['估算积分',d.cost.toFixed(2)],['活跃成员',`${d.workers} 位`],['合并预检',d.pfText]].forEach(([lbl,val],i)=>{
+    const x=56+i*218,y=180;ctx.fillStyle='rgba(30,41,59,0.9)';ctx.fillRect(x,y,200,118);
+    ctx.strokeStyle='#475569';ctx.lineWidth=1;ctx.strokeRect(x,y,200,118);
+    ctx.fillStyle='#94a3b8';ctx.font='500 16px system-ui,sans-serif';ctx.fillText(lbl,x+18,y+38);
+    ctx.fillStyle='#f8fafc';ctx.font='700 26px system-ui,sans-serif';ctx.fillText(val,x+18,y+84);
+  });
+  ctx.fillStyle='#cbd5e1';ctx.font='500 18px system-ui,sans-serif';ctx.fillText(`预设: ${d.preset} · 出战: ${d.models.join(' / ')||'DeepSeek / Kimi'}`,56,356);
+  ctx.fillStyle='#64748b';ctx.font='500 16px monospace';ctx.fillText('Zero-dependency /swarm · github.com/lizi600jin/hive-mode',56,436);
+}
+function buildReportMd(){
+  const d=buildReportData();
+  return `### 🐝 Hive Mode v2 蜂群战报\n\n- **目标**：${d.goal}\n- **完成进度**：${d.done} / ${d.total}\n- **活跃成员**：${d.workers} 位（预设：\`${d.preset}\`）\n- **估算积分**：${d.cost.toFixed(2)}\n- **合并预检**：${d.pfText}\n\n> Powered by [Hive Mode](https://github.com/lizi600jin/hive-mode)`;
+}
+$('reportBtn').onclick=()=>{drawReportCard();$('reportDrawer').showModal()};
+$('reportClose').onclick=()=>$('reportDrawer').close();
+$('reportDrawer').onclick=e=>{if(e.target===$('reportDrawer'))$('reportDrawer').close()};
+$('dlPngBtn').onclick=()=>{const a=document.createElement('a');a.download='hive-mode-report.png';a.href=$('reportCanvas').toDataURL('image/png');a.click();toast('已下载 PNG 战报卡片')};
+$('copyMdBtn').onclick=async()=>{try{await navigator.clipboard.writeText(buildReportMd());toast('已复制 Markdown 战报摘要')}catch{toast('复制失败，请检查剪贴板权限')}};
 </script></body></html>

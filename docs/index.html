@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hive Mode 豆包蜂巢模式 (doubao-hive-mode) — 豆包 CLI / Desktop 零依赖多 Agent /swarm 插件</title>
+<meta name="description" content="Hive Mode 豆包蜂巢模式（doubao-hive-mode）是专为豆包 CLI 与 Doubao Desktop 打造的零依赖 Python /swarm 多 Agent 协作插件。0.01x DeepSeek V4.1 Flash 并行执行 + Kimi K3.1 Pro 终审 + Git Worktree 隔离 + Mission Control v2 看板。">
+<meta name="keywords" content="Hive Mode,豆包蜂巢模式,doubao-hive-mode,Hive Mode for Doubao CLI,豆包多Agent插件,/swarm,DeepSeek V4.1 Flash,Kimi K3.1 Pro,Git Worktree,Mission Control">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://lizi600jin.github.io/hive-mode/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hive Mode 豆包蜂巢模式">
+<meta property="og:title" content="Hive Mode 豆包蜂巢模式 — 豆包 CLI / Desktop 多 Agent /swarm 插件">
+<meta property="og:description" content="零依赖 Python 标准库，0.01x 极速模型并行写码 + Kimi 终审 + Git Worktree 零冲突合并 + 实时战报看板。">
+<meta property="og:url" content="https://lizi600jin.github.io/hive-mode/">
+<meta property="og:image" content="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/doubao.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Hive Mode 豆包蜂巢模式 (doubao-hive-mode)">
+<meta name="twitter:description" content="Zero-dependency /swarm multi-agent plugin for Doubao CLI & Desktop.">
+<meta name="twitter:image" content="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/doubao.png">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Hive Mode 豆包蜂巢模式","alternateName":["doubao-hive-mode","Hive Mode for Doubao CLI","Hive Mode"],"applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux, Windows","softwareVersion":"2.1.0","license":"https://opensource.org/licenses/MIT","url":"https://lizi600jin.github.io/hive-mode/","codeRepository":"https://github.com/lizi600jin/hive-mode","downloadUrl":"https://github.com/lizi600jin/hive-mode/releases/tag/v2.1.0","description":"Zero-dependency /swarm multi-agent plugin for Doubao CLI & Desktop with 0.01x DeepSeek V4.1 Flash workers, Kimi K3.1 Pro audit, Git Worktree isolation, and Mission Control v2 dashboard.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
+<style>
+:root{--bg:#0b0d12;--card:#141822;--bd:#242b3d;--tx:#e8edf7;--mut:#9aa5bd;--ac:#f59e0b;--ac2:#38bdf8}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#182034 0%,var(--bg) 52%);color:var(--tx);font:16px/1.65 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--ac2);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:980px;margin:0 auto;padding:32px 20px 64px}
+.nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:40px;flex-wrap:wrap;gap:12px}
+.brand{font-weight:800;font-size:18px;color:#fff}.brand span{color:var(--ac)}
+.links{display:flex;gap:16px;font-size:14px}
+.hero{text-align:center;padding:8px 0 32px}
+.badge{display:inline-block;padding:4px 12px;border:1px solid #3b2f16;background:#1e190f;color:#fbbf24;border-radius:999px;font-size:13px;margin-bottom:14px}
+h1{font-size:clamp(28px,5vw,46px);line-height:1.18;margin:0 0 14px;color:#fff}
+.sub{max-width:720px;margin:0 auto 24px;color:var(--mut);font-size:17px}
+.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{padding:11px 22px;border-radius:10px;font-weight:600;border:1px solid var(--bd);background:var(--card);color:#fff;display:inline-block}
+.btn.pri{background:linear-gradient(135deg,#f59e0b,#d97706);border:none;color:#111}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin:24px 0}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:18px}
+.card h3{margin:0 0 8px;font-size:17px;color:#fff}.card p{margin:0;color:var(--mut);font-size:14px}
+.roster{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:16px 0 32px}
+.av{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;text-align:center}
+.av img{width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid var(--bd);margin-bottom:8px}
+.av b{display:block;font-size:15px;color:#fff}.av small{color:var(--mut);font-size:12px}
+h2{font-size:24px;margin:38px 0 14px;color:#fff}
+.codebox{background:#090b10;border:1px solid var(--bd);border-radius:12px;padding:14px 16px;margin:12px 0;position:relative;overflow-x:auto}
+.codebox code{font:13.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#dbeafe;white-space:pre}
+.copy{position:absolute;top:10px;right:10px;padding:5px 10px;font-size:12px;border-radius:7px;border:1px solid var(--bd);background:#1b2130;color:#e2e8f0;cursor:pointer}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--bd);border-radius:12px;overflow:hidden;font-size:14px}
+th,td{padding:12px 14px;border-bottom:1px solid var(--bd);text-align:left}th{background:#1a2030;color:#fff}td{color:var(--mut)}
+.faq details{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px 16px;margin:10px 0}
+.faq summary{cursor:pointer;font-weight:600;color:#fff}.faq p{margin:10px 0 0;color:var(--mut);font-size:14px}
+footer{margin-top:48px;padding-top:20px;border-top:1px solid var(--bd);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav class="nav">
+  <div class="brand">🐝 Hive Mode <span>豆包蜂巢模式</span></div>
+  <div class="links">
+    <a href="#install">30 秒安装</a>
+    <a href="#features">核心特性</a>
+    <a href="#compare">对比优势</a>
+    <a href="https://github.com/lizi600jin/hive-mode" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</nav>
+<header class="hero">
+  <div class="badge">v2.1.0 · MIT 开源 · 零依赖 Python 3.10+ 标准库</div>
+  <h1>Hive Mode 豆包蜂巢模式<br>豆包 CLI &amp; Desktop 多 Agent /swarm 插件</h1>
+  <p class="sub">专为 <strong>Doubao CLI</strong> 与 <strong>Doubao Desktop</strong> 打造的本地多 Agent 蜂群协作引擎（<code>doubao-hive-mode</code>）：0.01x 极速模型并行开发，Git Worktree 自动隔离防冲突，Kimi K3.1 Pro 严苛终审，自带 Mission Control v2 实时战报看板。</p>
+  <div class="cta">
+    <a class="btn pri" href="#install">⚡ 30 秒一键安装</a>
+    <a class="btn" href="https://github.com/lizi600jin/hive-mode" target="_blank" rel="noopener">⭐ 访问 GitHub 仓库</a>
+    <a class="btn" href="https://github.com/lizi600jin/hive-mode/releases/tag/v2.1.0" target="_blank" rel="noopener">📦 下载 v2.1.0</a>
+  </div>
+</header>
+<section aria-label="蜂群角色阵容">
+  <h2>蜂群角色阵容（支持 Q 版 AI 娘 / 官方 Logo 一键切换）</h2>
+  <div class="roster">
+    <div class="av"><img src="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/doubao.png" alt="豆包主控"><b>豆包</b><small>总控调度 / 任务拆解</small></div>
+    <div class="av"><img src="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/deepseek.png" alt="大肥鱼 DeepSeek"><b>大肥鱼</b><small>0.01x DeepSeek Flash 并行写码</small></div>
+    <div class="av"><img src="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/kimi.png" alt="月之暗面 Kimi"><b>月之暗面</b><small>Kimi K3.1 Pro 终审把关</small></div>
+    <div class="av"><img src="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/glm.png" alt="嘎啦嘛 GLM"><b>嘎啦嘛</b><small>GLM 专项协作 / 补位</small></div>
+    <div class="av"><img src="https://raw.githubusercontent.com/lizi600jin/hive-mode/main/assets/avatars/qwen.png" alt="千问大小姐 Qwen"><b>千问大小姐</b><small>Qwen 多路协同分析</small></div>
+  </div>
+</section>
+<section id="features">
+  <h2>核心特性</h2>
+  <div class="grid">
+    <div class="card"><h3>⚡ 0.01x 成本混合路由</h3><p>DeepSeek V4.1 Flash 高并发执行 + 轻量分步（<code>--light-steps</code>）+ 2–4 线交叉核验，Kimi K3.1 Pro 终审并支持实扣积分核对与预算护栏。</p></div>
+    <div class="card"><h3>🌿 Git Worktree 零冲突</h3><p>每个 Worker 独立分支与工作树，合并前通过 <code>git merge-tree</code> 预检冲突，<code>clean</code> 默认非破坏性保护主分支。</p></div>
+    <div class="card"><h3>🖥️ Mission Control v2 看板</h3><p>Obsidian Dark / Vercel Light 双主题，实时追踪各 Agent 进度、费用与日志，支持一键导出 PNG 战报图与 Markdown 战报。</p></div>
+    <div class="card"><h3>🧩 真正的零依赖部署</h3><p>纯 Python 3.10+ 标准库实现，无 npm/pip 依赖地狱，支持 macOS、Linux、WSL 与 Windows PowerShell。</p></div>
+  </div>
+</section>
+<section id="install">
+  <h2>30 秒快速安装</h2>
+  <p style="color:var(--mut);margin:0 0 8px">macOS / Linux / WSL：</p>
+  <div class="codebox"><button class="copy" onclick="cp(this)">复制</button><code>git clone https://github.com/lizi600jin/hive-mode.git ~/.doubao/skills/hive-mode &amp;&amp; python3 ~/.doubao/skills/hive-mode/install.py</code></div>
+  <p style="color:var(--mut);margin:14px 0 8px">Windows PowerShell：</p>
+  <div class="codebox"><button class="copy" onclick="cp(this)">复制</button><code>git clone https://github.com/lizi600jin/hive-mode.git "$HOME\.doubao\skills\hive-mode"; python "$HOME\.doubao\skills\hive-mode\install.py"</code></div>
+  <p style="color:var(--mut);margin:14px 0 0">安装完成后，在豆包 CLI 或 Doubao Desktop 输入 <code>/swarm 你的任务描述</code> 即可召唤多 Agent 蜂群。</p>
+</section>
+<section id="compare">
+  <h2>为什么选择 Hive Mode 豆包蜂巢模式？</h2>
+  <table>
+    <thead><tr><th>维度</th><th>Hive Mode (doubao-hive-mode)</th><th>单 Agent 串行</th><th>重型多 Agent 框架</th></tr></thead>
+    <tbody>
+      <tr><td>环境依赖</td><td><strong>零依赖</strong>（纯 Python 3.10+ 标准库）</td><td>无</td><td>需大量 pip/npm/Docker</td></tr>
+      <tr><td>并发与隔离</td><td><strong>Git Worktree + merge-tree 预检</strong></td><td>单线程易改乱</td><td>多为共享目录易冲突</td></tr>
+      <tr><td>成本控制</td><td><strong>0.01x Flash 干活 + Kimi 终审 + budget_cap</strong></td><td>全用贵模型成本高</td><td>Token 消耗难以预测</td></tr>
+      <tr><td>可视化与分享</td><td><strong>Mission Control v2 + 一键导出战报</strong></td><td>纯终端日志</td><td>需额外配置监控平台</td></tr>
+    </tbody>
+  </table>
+</section>
+<section class="faq" id="faq">
+  <h2>常见问题（FAQ）</h2>
+  <details><summary>Hive Mode（豆包蜂巢模式）和 GitHub 上其他同名 hive 工具怎么区分？</summary><p>本仓库由 <code>lizi600jin</code> 维护，全称 <strong>Hive Mode 豆包蜂巢模式（doubao-hive-mode / Hive Mode for Doubao CLI）</strong>，专用于豆包 CLI 与 Doubao Desktop 的 <code>/swarm</code> 多 Agent 插件，官方仓库为 <a href="https://github.com/lizi600jin/hive-mode">github.com/lizi600jin/hive-mode</a>。</p></details>
+  <details><summary>支持哪些操作系统与客户端？</summary><p>支持 macOS、Linux、WSL 及 Windows（PowerShell），同时适配豆包 CLI 与 Doubao Desktop。</p></details>
+  <details><summary>如何防止多 Agent 并行改动把主分支改乱？</summary><p>Hive Mode 为每个子任务分配独立 Git Worktree，合并前先用 <code>git merge-tree</code> 做冲突预检，默认非破坏性清理。</p></details>
+</section>
+<footer>
+  <span>Hive Mode 豆包蜂巢模式 (doubao-hive-mode) · MIT License</span>
+  <span><a href="https://github.com/lizi600jin/hive-mode">GitHub</a> · <a href="https://github.com/lizi600jin/hive-mode/releases/tag/v2.1.0">v2.1.0 Release</a> · <a href="https://lizi600jin.github.io/hive-mode/sitemap.xml">Sitemap</a></span>
+</footer>
+</div>
+<script>
+function cp(b){const t=b.nextElementSibling.innerText;navigator.clipboard.writeText(t).then(()=>{b.textContent='已复制';setTimeout(()=>b.textContent='复制',1500)})}
+</script>
+</body>
+</html>

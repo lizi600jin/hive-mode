@@ -9,14 +9,14 @@
 *一条 `hive mode` 命令，拉起隔离并行的 AI 研发团队 · 85%+ 轮次仅 0.01x 积分 · 原生支持 Windows / macOS / Linux，无需 tmux 或 Orca*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Dependencies: 0](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](#快速安装)
-[![Platform](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速安装)
+[![Dependencies: 0](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](#30-秒快速上手)
+[![Platform](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#30-秒快速上手)
 [![Cost](https://img.shields.io/badge/Worker%20Cost-0.01x%20Credits-10b981.svg)](#模型分层与积分实测)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](#快速安装)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](#30-秒快速上手)
 
 </div>
 
-> **v2.0 实时交互控制台**：执行 `hive serve -p . --daemon --open` 打开全新 Mission Control 看板（深浅双主题、**🎀 Q版娘化 ↔ ⚡ 官方模型 Logo** 一键切肤、自定义模型外号、实时积分熔断护栏与 `git merge-tree` 冲突雷达）。
+> **v2.1 实时交互控制台**：执行 `hive serve -p . --daemon --open` 打开 Mission Control 看板（深浅双主题、**🎀 Q版娘化 ↔ ⚡ 官方模型 Logo** 一键切肤、轻量分步 `--light-steps`、2–4 线交叉核验、实扣积分核对、战报卡片导出与 `git merge-tree` 冲突雷达）｜🌐 官网文档：[lizi600jin.github.io/hive-mode](https://lizi600jin.github.io/hive-mode/)
 
 <div align="center">
 <table>
@@ -42,15 +42,16 @@
 
 请先安装豆包桌面版（或独立 Doubao CLI），并确保本机有 Python 3.10+（Windows 安装脚本在系统没有 Python 时会复用桌面版内置 Python 运行时）。克隆或下载本仓库，进入含 `SKILL.md` 的目录执行安装脚本。**桌面版已适配**：`hive doctor --fix` 或 `hive run` 在未检测到 Doubao CLI 时，会复用桌面版内置 Node.js 18+（含 npm）自动安装官方 `@bytedance/doubao-cli`，之后只需一次扫码登录；其他命令（如 `hive doctor`、`hive init`）不会触发联网安装。使用独立工作树还需要 Git 和已有提交的仓库。
 
-### macOS / Linux / WSL
+### macOS / Linux / WSL（复制一行即装）
 ```bash
-./install.sh
+git clone https://github.com/lizi600jin/hive-mode.git ~/.hive-mode-src && ~/.hive-mode-src/install.sh
 ```
+> 已克隆本仓库的用户直接执行 `./install.sh` 即可；内置**积分护栏 `budget_cap`** 与**非破坏性 `clean`**，初次试用零风险。
 
 ### Windows（PowerShell，无需管理员权限）
 自动扫描 **Windows 豆包桌面版** 与 **独立 Doubao CLI** 的 `.user_skills` 目录创建 NTFS 联接，并将 `hive.cmd` 加入用户 PATH（系统没有 Python 时自动复用桌面版内置 Python 运行时）：
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+git clone https://github.com/lizi600jin/hive-mode.git "$env:USERPROFILE\.hive-mode-src"; powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.hive-mode-src\install.ps1"
 ```
 首次登录桌面版或 CLI 并创建工作区后运行安装脚本。重启终端和豆包，执行 `hive doctor -p .` 检查环境。脚本保留同名的普通目录和文件。移动源码后请从新位置重新安装。
 
@@ -67,11 +68,21 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 - **模型分工**。看板保存到 `.hive/config.json` 并同步已有的 `.hive/plan.json`，下次运行生效。勾选全局默认后才会写入 `~/.hive-mode/config.json`。命令行显式预设和计划中的配置优先于默认值。模型列表读取失败时展示内置目录，可用性与价格以实际账号为准。
 - **超时设置**。Worker、单任务验收与 @mention 唤醒共用 `timeout_sec`（默认 600 秒，可用环境变量 `HIVE_TIMEOUT_SEC` 配置）；跨模块终审使用独立的 `final_audit_timeout_sec`（默认 1200 秒，环境变量 `HIVE_FINAL_AUDIT_TIMEOUT_SEC`，且不会短于 `timeout_sec`），可在 `.hive/plan.json` 或 `.hive/config.json` 中覆盖，避免长上下文终审被短超时误判为失败。
 
-### 运行你的第一个蜂巢任务
-在任意项目目录打开 Doubao CLI（或豆包桌面版），直接输入：
-```text
-hive mode 重构项目鉴权模块，补全边界单元测试，并输出中文评审报告
-```
+### 运行你的第一个蜂巢任务（3 个开箱即用模板）
+在任意 Git 项目目录打开 Doubao CLI（或豆包桌面版），直接复制下面任意一条指令即可体验多模型并行协作：
+
+- **功能开发 + 单元测试并行**：
+  ```text
+  hive mode 重构项目鉴权模块，拆分为核心逻辑与边界单元测试两个并行子任务，最后输出中文评审报告
+  ```
+- **多模型交叉 Code Review（只读零改动，最适合初次试跑）**：
+  ```text
+  hive mode 对当前仓库最近 5 次提交做多视角交叉审查（安全边界、性能瓶颈、可维护性），汇总为可执行修复清单
+  ```
+- **旧模块重构 + 文档同步更新**：
+  ```text
+  hive mode 梳理核心模块接口，并行补齐缺失的异常处理与 README/API 使用文档，确保现有测试全部通过
+  ```
 
 ## 与同类多智能体方案对比
 
